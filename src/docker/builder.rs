@@ -62,10 +62,11 @@ async fn clone_and_build(
     req: &BuildRequest<'_>,
     log: &mpsc::Sender<String>,
 ) -> Result<BuildOutput> {
+    let repo_url = clone_url(req.repo_url, req.credential);
     let _ = log
-        .send(format!("cloning {} (branch {})", req.repo_url, req.branch))
+        .send(format!("cloning {} (branch {})", repo_url, req.branch))
         .await;
-    let shallow = clone_command(builds_dir, workdir, key_file, req, true)?;
+    let shallow = clone_command(builds_dir, workdir, key_file, req, &repo_url, true)?;
     if let Err(err) = run_logged(shallow, log, CLONE_TIMEOUT).await {
         // Servers on git's "dumb" HTTP protocol cannot serve shallow clones.
         let _ = log
@@ -74,7 +75,7 @@ async fn clone_and_build(
             ))
             .await;
         let _ = tokio::fs::remove_dir_all(workdir).await;
-        let full = clone_command(builds_dir, workdir, key_file, req, false)?;
+        let full = clone_command(builds_dir, workdir, key_file, req, &repo_url, false)?;
         run_logged(full, log, CLONE_TIMEOUT)
             .await
             .context("git clone failed")?;
@@ -126,6 +127,7 @@ fn clone_command(
     workdir: &Path,
     key_file: &Path,
     req: &BuildRequest<'_>,
+    repo_url: &str,
     shallow: bool,
 ) -> Result<Command> {
     let mut git = Command::new("git");
@@ -145,14 +147,34 @@ fn clone_command(
         "--branch",
         req.branch,
         "--",
-        req.repo_url,
+        repo_url,
     ])
     .arg(workdir)
     .env("GIT_TERMINAL_PROMPT", "0");
     if let Some(credential) = req.credential {
-        configure_credential(&mut git, builds_dir, key_file, req.repo_url, credential)?;
+        configure_credential(&mut git, builds_dir, key_file, repo_url, credential)?;
     }
     Ok(git)
+}
+
+/// Deploy keys only authenticate over SSH, so an `https://host/path` URL paired with
+/// a private key is cloned as `ssh://git@host/path` (the form GitHub, GitLab and
+/// Bitbucket all accept). Any other combination is used as given.
+fn clone_url(repo_url: &str, credential: Option<&str>) -> String {
+    let is_ssh_key = credential.is_some_and(|c| {
+        let c = c.trim_start();
+        c.starts_with("-----BEGIN") && c.contains("PRIVATE KEY-----")
+    });
+    if !is_ssh_key {
+        return repo_url.to_string();
+    }
+    let Some(rest) = repo_url.strip_prefix("https://") else {
+        return repo_url.to_string();
+    };
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host);
+    format!("ssh://git@{host}/{path}")
 }
 
 /// HTTPS: send the token as a Basic auth header via `GIT_CONFIG_*` env vars.
@@ -235,6 +257,31 @@ pub fn builds_dir(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deploy_key_switches_https_to_ssh() {
+        let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----";
+        assert_eq!(
+            clone_url("https://github.com/acme/app.git", Some(key)),
+            "ssh://git@github.com/acme/app.git"
+        );
+        assert_eq!(
+            clone_url("https://user@git.example.com:8443/g/app.git", Some(key)),
+            "ssh://git@git.example.com/g/app.git"
+        );
+        assert_eq!(
+            clone_url("git@github.com:acme/app.git", Some(key)),
+            "git@github.com:acme/app.git"
+        );
+        assert_eq!(
+            clone_url("https://github.com/acme/app.git", Some("ghp_token")),
+            "https://github.com/acme/app.git"
+        );
+        assert_eq!(
+            clone_url("https://github.com/acme/app.git", None),
+            "https://github.com/acme/app.git"
+        );
+    }
 
     #[test]
     fn quoting_rejects_quotes() {
