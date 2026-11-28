@@ -508,11 +508,14 @@ async fn mark_failed(
     deployment_id: &str,
     previous_serving: bool,
 ) -> AppResult<()> {
+    // One transaction, so no observer sees the deployment failed while the app still
+    // reads "building".
+    let mut tx = state.db.begin().await?;
     sqlx::query(
         "UPDATE deployments SET status = 'failed', finished_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
     .bind(deployment_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
     // The previous version (if any) is still serving, unless this was a recovery.
     sqlx::query(
@@ -521,8 +524,9 @@ async fn mark_failed(
     )
     .bind(previous_serving)
     .bind(app_id)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
