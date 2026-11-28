@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/forgenerd/forgenerd/compare/v0.6.0...v0.6.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* keep the webhook secret when git settings are saved again ([7671a16](https://github.com/forgenerd/forgenerd/commit/7671a16a916ed5d6c993d3c29a61b848412cc309))
+
 ## [0.6.0](https://github.com/forgenerd/forgenerd/compare/v0.5.0...v0.6.0) (2026-11-28)
 
 
