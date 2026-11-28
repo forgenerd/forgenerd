@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/forgenerd/forgenerd/compare/v0.5.0...v0.6.0) (2026-11-28)
+
+
+### Features
+
+* rename apps, moving their default domain and certificate ([5e0627d](https://github.com/forgenerd/forgenerd/commit/5e0627d69d745991d3fbbdcbe9583a4d39aabb8d))
+
 ## [0.5.0](https://github.com/forgenerd/forgenerd/compare/v0.4.0...v0.5.0) (2026-11-28)
 
 
