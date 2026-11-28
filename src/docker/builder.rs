@@ -20,7 +20,7 @@ const BUILD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub struct BuildRequest<'a> {
     pub app_id: &'a str,
-    pub app_name: &'a str,
+    pub resource_name: &'a str,
     pub deployment_id: &'a str,
     pub repo_url: &'a str,
     pub branch: &'a str,
@@ -34,9 +34,9 @@ pub struct BuildOutput {
     pub commit_sha: String,
 }
 
-/// Image tag for a built deployment: `forgenerd/<app_name>:<deployment_id>`.
-pub fn image_tag(app_name: &str, deployment_id: &str) -> String {
-    format!("forgenerd/{app_name}:{deployment_id}")
+/// Image tag for a built deployment: `forgenerd/<resource_name>:<deployment_id>`.
+pub fn image_tag(resource_name: &str, deployment_id: &str) -> String {
+    format!("forgenerd/{resource_name}:{deployment_id}")
 }
 
 pub async fn build(
@@ -84,7 +84,7 @@ async fn clone_and_build(
     let commit_sha = rev_parse_head(workdir).await?;
     let _ = log.send(format!("building commit {commit_sha}")).await;
 
-    let tag = image_tag(req.app_name, req.deployment_id);
+    let tag = image_tag(req.resource_name, req.deployment_id);
     match req.method {
         BuildMethod::Dockerfile => {
             if !workdir.join("Dockerfile").exists() {

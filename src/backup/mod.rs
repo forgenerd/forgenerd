@@ -208,7 +208,7 @@ async fn execute(
     app: &App,
 ) -> AppResult<crate::executor::BackupResult> {
     let source = resolve_source(state, job, app).await?;
-    let prefix = format!("backups/{}/{}/", app.name, job.id);
+    let prefix = format!("backups/{}/{}/", app.resource_name, job.id);
     let object_key = format!(
         "{prefix}{}-{}.{}",
         Utc::now().format("%Y%m%dT%H%M%SZ"),
@@ -348,7 +348,7 @@ async fn resolve_source(state: &AppState, job: &Job, app: &App) -> AppResult<Bac
                 .await?
                 .ok_or_else(|| AppError::validation("the job's volume no longer exists"))?;
         return Ok(BackupSource::Volume {
-            volume_name: volume_name(&app.name, &volume),
+            volume_name: volume_name(&app.resource_name, &volume),
         });
     }
     let container = if app.deploy_type == "compose" {
@@ -357,7 +357,7 @@ async fn resolve_source(state: &AppState, job: &Job, app: &App) -> AppResult<Bac
             .clone()
             .or_else(|| app.compose_service.clone())
             .ok_or_else(|| AppError::validation("set compose_service on the job or the app"))?;
-        compose_container_name(&app.name, &service)
+        compose_container_name(&app.resource_name, &service)
     } else {
         app.active_container_id
             .clone()

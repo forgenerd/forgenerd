@@ -635,3 +635,114 @@ async fn apps_are_exposed_on_the_root_domain_by_default() {
         .await;
     assert_eq!(res.json()["exposed"], false);
 }
+
+#[tokio::test]
+async fn rename_moves_hostname_and_alias_but_keeps_docker_names() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let pid = project(&t, &auth).await;
+    let app_id = app(&t, &auth, &pid, "old").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let other = app(&t, &auth, &pid, "other").await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let res = t
+        .patch(
+            "/api/v1/settings",
+            json!({"root_domain": "example.com"}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    t.patch(
+        &format!("/api/v1/apps/{app_id}"),
+        json!({"volumes": [{"name": "data", "mount_path": "/data"}]}),
+        &auth,
+    )
+    .await;
+    let dep = deploy(&t, &auth, &app_id).await;
+    let dep_id = dep["id"].as_str().unwrap();
+    let container = fake_container_id(dep_id);
+
+    for (name, status) in [
+        ("other", StatusCode::CONFLICT),
+        ("hero", StatusCode::CONFLICT),
+        ("Not Valid", StatusCode::BAD_REQUEST),
+    ] {
+        let res = t
+            .patch(
+                &format!("/api/v1/apps/{app_id}"),
+                json!({"name": name}),
+                &auth,
+            )
+            .await;
+        assert_eq!(res.status, status, "{name}: {}", res.text());
+    }
+
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"name": " New "}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let body = res.json();
+    assert_eq!(body["name"], "new");
+    assert_eq!(body["default_domain"], "new.example.com");
+    assert_eq!(body["redeploy_required"], false);
+
+    // The new hostname is routed (Caddy issues its certificate) to the same container.
+    assert_eq!(
+        t.fake.proxy().routes,
+        vec![ProxyRoute {
+            hostnames: vec!["new.example.com".into()],
+            upstream: format!("{}:80", container_name("old", dep_id)),
+            force_https: true,
+        }]
+    );
+    assert_eq!(
+        t.fake.aliases.lock().unwrap().last(),
+        Some(&(container, "new".to_string()))
+    );
+
+    // Docker resources keep the original name, so it stays reserved.
+    let dep2 = deploy(&t, &auth, &app_id).await;
+    let started = t.fake.started();
+    assert_eq!(started[1].resource_name, "old");
+    assert_eq!(
+        t.fake.aliases.lock().unwrap().last(),
+        Some(&(
+            fake_container_id(dep2["id"].as_str().unwrap()),
+            "new".to_string()
+        ))
+    );
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{other}"),
+            json!({"name": "old"}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text());
+    let res = t
+        .post(
+            "/api/v1/apps",
+            json!({"project_id": pid, "name": "old", "image_name": "nginx"}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text());
+    // ...except for the app itself.
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"name": "old"}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+}

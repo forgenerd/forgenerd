@@ -21,7 +21,7 @@ const STOP_TIMEOUT_SECS: i32 = 10;
 
 /// Create and start an app container on `forgenerd-internal` (no published ports).
 pub async fn start(docker: &Docker, spec: &ContainerSpec) -> Result<RunningContainer> {
-    let name = container_name(&spec.app_name, &spec.deployment_id);
+    let name = container_name(&spec.resource_name, &spec.deployment_id);
     let labels = HashMap::from([
         ("forgenerd.managed".to_string(), "true".to_string()),
         ("forgenerd.app_id".to_string(), spec.app_id.clone()),
@@ -35,7 +35,7 @@ pub async fn start(docker: &Docker, spec: &ContainerSpec) -> Result<RunningConta
         .iter()
         .map(|v| Mount {
             target: Some(v.mount_path.clone()),
-            source: Some(volume_name(&spec.app_name, &v.volume_name)),
+            source: Some(volume_name(&spec.resource_name, &v.volume_name)),
             typ: Some(MountType::VOLUME),
             ..Default::default()
         })
@@ -268,10 +268,14 @@ pub fn stream_logs(docker: &Docker, id: &str) -> tokio::sync::mpsc::Receiver<Str
     rx
 }
 
-/// Remove `forgenerd/<app_name>:*` images not in `keep`. Images still used by a container
+/// Remove `forgenerd/<resource_name>:*` images not in `keep`. Images still used by a container
 /// are skipped by Docker (no force), so the running version is never affected.
-pub async fn prune_images(docker: &Docker, app_name: &str, keep: &[String]) -> Result<Vec<String>> {
-    let reference = format!("forgenerd/{app_name}");
+pub async fn prune_images(
+    docker: &Docker,
+    resource_name: &str,
+    keep: &[String],
+) -> Result<Vec<String>> {
+    let reference = format!("forgenerd/{resource_name}");
     let filters = HashMap::from([("reference", vec![reference.as_str()])]);
     let options = bollard::query_parameters::ListImagesOptionsBuilder::new()
         .filters(&filters)

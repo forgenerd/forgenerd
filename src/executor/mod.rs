@@ -25,7 +25,7 @@ pub enum BuildSpec {
     },
     Git {
         app_id: String,
-        app_name: String,
+        resource_name: String,
         deployment_id: String,
         repo_url: String,
         branch: String,
@@ -59,7 +59,8 @@ pub struct VolumeMount {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerSpec {
     pub app_id: String,
-    pub app_name: String,
+    /// `App::resource_name`: names the container and its volumes.
+    pub resource_name: String,
     pub deployment_id: String,
     pub image: String,
     /// Decrypted environment variables.
@@ -108,17 +109,17 @@ pub struct ProxyConfig {
     pub acme_email: Option<String>,
 }
 
-/// Container name convention: `forgenerd-<app_name>-<short_deployment_id>`. The short id
+/// Container name convention: `forgenerd-<resource_name>-<short_deployment_id>`. The short id
 /// uses the random tail of the UUIDv7 (its head is a timestamp and repeats within a minute).
-pub fn container_name(app_name: &str, deployment_id: &str) -> String {
+pub fn container_name(resource_name: &str, deployment_id: &str) -> String {
     let hex: String = deployment_id.chars().filter(|c| *c != '-').collect();
     let short = &hex[hex.len().saturating_sub(12)..];
-    format!("forgenerd-{app_name}-{short}")
+    format!("forgenerd-{resource_name}-{short}")
 }
 
-/// Named Docker volume for an app volume: `forgenerd-<app_name>-<volume_name>`.
-pub fn volume_name(app_name: &str, volume: &str) -> String {
-    format!("forgenerd-{app_name}-{volume}")
+/// Named Docker volume for an app volume: `forgenerd-<resource_name>-<volume_name>`.
+pub fn volume_name(resource_name: &str, volume: &str) -> String {
+    format!("forgenerd-{resource_name}-{volume}")
 }
 
 /// Resolves the executor responsible for a node.
@@ -154,13 +155,16 @@ pub enum ContainerAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComposeSpec {
     pub app_id: String,
-    pub app_name: String,
+    /// `App::resource_name`: names the compose project.
+    pub resource_name: String,
+    /// Network alias of the exposed service (the app name).
+    pub alias: String,
     pub deployment_id: String,
     pub compose_yaml: String,
     /// Decrypted app env vars: the ONLY environment `docker compose` sees (for `${VAR}`
     /// interpolation); forgenerd's own environment is never passed through.
     pub env: BTreeMap<String, String>,
-    /// Service attached to `forgenerd-internal` (alias = app name), reachable by Caddy
+    /// Service attached to `forgenerd-internal` (as `alias`), reachable by Caddy
     /// and by other apps. `None` keeps the whole stack private.
     pub expose_service: Option<String>,
     /// How long `docker compose up --wait` may take for services to become healthy.
@@ -190,14 +194,14 @@ pub struct CertStatus {
     pub detail: Option<String>,
 }
 
-/// Compose project name for an app: `forgenerd-<app_name>`.
-pub fn compose_project(app_name: &str) -> String {
-    format!("forgenerd-{app_name}")
+/// Compose project name for an app: `forgenerd-<resource_name>`.
+pub fn compose_project(resource_name: &str) -> String {
+    format!("forgenerd-{resource_name}")
 }
 
 /// Container name of a compose service's first replica.
-pub fn compose_container_name(app_name: &str, service: &str) -> String {
-    format!("{}-{service}-1", compose_project(app_name))
+pub fn compose_container_name(resource_name: &str, service: &str) -> String {
+    format!("{}-{service}-1", compose_project(resource_name))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,7 +229,7 @@ pub struct S3Destination {
     pub region: String,
     pub access_key: String,
     pub secret_key: String,
-    /// e.g. `backups/<app_name>/<job_id>/`; retention applies to objects under it.
+    /// e.g. `backups/<resource_name>/<job_id>/`; retention applies to objects under it.
     pub prefix: String,
     pub retention_count: u32,
 }
@@ -376,7 +380,11 @@ pub trait NodeExecutor: Send + Sync {
     async fn list_managed_containers(&self) -> Result<Vec<ContainerHealth>, AppError>;
 
     /// Remove the app's forgenerd images except `keep`; returns the removed tags.
-    async fn prune_images(&self, app_name: &str, keep: &[String]) -> Result<Vec<String>, AppError>;
+    async fn prune_images(
+        &self,
+        resource_name: &str,
+        keep: &[String],
+    ) -> Result<Vec<String>, AppError>;
 
     /// Remove dangling images and unused build cache; returns the bytes reclaimed.
     async fn prune_unused(&self) -> Result<u64, AppError>;

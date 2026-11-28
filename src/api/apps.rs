@@ -307,16 +307,17 @@ async fn create(
             }
         }
     }
-    check_default_domain_free(&state, &name).await?;
+    check_name_available(&state, &name, None).await?;
 
     sqlx::query(
-        "INSERT INTO apps (id, project_id, name, deploy_type, image_name, git_repo_url, git_branch, \
-         build_method, git_credential_enc, webhook_secret_enc, compose_yaml, compose_service, \
-         container_port, healthcheck_path, exposed) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO apps (id, project_id, name, resource_name, deploy_type, image_name, git_repo_url, \
+         git_branch, build_method, git_credential_enc, webhook_secret_enc, compose_yaml, \
+         compose_service, container_port, healthcheck_path, exposed) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&req.project_id)
+    .bind(&name)
     .bind(&name)
     .bind(deploy_type)
     .bind(image)
@@ -487,9 +488,29 @@ async fn configure_deployment(
     }))
 }
 
-/// A new app named `name` would default to `<name>.<root>`: refuse when the panel
-/// already uses that hostname (an app domain would silently take precedence otherwise).
-pub(super) async fn check_default_domain_free(state: &AppState, name: &str) -> AppResult<()> {
+/// Whether `name` can be given to a new app, or to app `except` on rename. A name is taken
+/// while another app uses it as its name or as its Docker resource name (kept after a
+/// rename). It would also default to `<name>.<root>`: refuse when the panel already uses
+/// that hostname (an app domain would silently take precedence otherwise).
+pub(super) async fn check_name_available(
+    state: &AppState,
+    name: &str,
+    except: Option<&str>,
+) -> AppResult<()> {
+    let owner: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM apps WHERE (name = ?1 OR resource_name = ?1) AND id != COALESCE(?2, '')",
+    )
+    .bind(name)
+    .bind(except)
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some(owner) = owner {
+        return Err(AppError::Conflict(if owner == name {
+            format!("an app named {name} already exists")
+        } else {
+            format!("{name} still names the containers and volumes of app {owner}")
+        }));
+    }
     let candidate = PublicNames::load(&state.db).await?.candidate(name);
     let panel = routing::panel_domain(&state.db).await?;
     match candidate {
@@ -624,6 +645,9 @@ struct VolumeInput {
 /// `volumes` replace the whole set.
 #[derive(Deserialize)]
 struct UpdateApp {
+    /// Rename the app: moves its default domain to `<name>.<root_domain>` (Caddy issues
+    /// a certificate for it) and its internal hostname. Docker resources keep their names.
+    name: Option<String>,
     image_name: Option<String>,
     git_repo_url: Option<String>,
     git_branch: Option<String>,
@@ -667,9 +691,25 @@ async fn update(
     Path(id): Path<String>,
     Json(req): Json<UpdateApp>,
 ) -> AppResult<Json<UpdateResponse>> {
+    // A rename republishes the internal alias of the running container: keep
+    // deployments of this app out until it is done.
+    let lock = state.deploy_locks.get(&id);
+    let _guard = match req.name {
+        Some(_) => Some(lock.lock().await),
+        None => None,
+    };
     let app = fetch_app(&state, &id).await?;
 
     // Validate everything before writing anything.
+    let rename = req
+        .name
+        .as_deref()
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| *n != app.name);
+    if let Some(name) = &rename {
+        validate::app_name(name)?;
+        check_name_available(&state, name, Some(&id)).await?;
+    }
     let image = req.image_name.as_deref().map(str::trim);
     if let Some(image) = image {
         if app.deploy_type != "image" {
@@ -779,12 +819,13 @@ async fn update(
 
     let mut tx = state.db.begin().await?;
     sqlx::query(
-        "UPDATE apps SET image_name = COALESCE(?, image_name), \
+        "UPDATE apps SET name = COALESCE(?, name), image_name = COALESCE(?, image_name), \
          container_port = COALESCE(?, container_port), \
          healthcheck_path = COALESCE(?, healthcheck_path), exposed = COALESCE(?, exposed), \
          updated_at = CURRENT_TIMESTAMP \
          WHERE id = ?",
     )
+    .bind(&rename)
     .bind(image)
     .bind(req.container_port)
     .bind(&req.healthcheck_path)
@@ -925,22 +966,35 @@ async fn update(
     }
     tx.commit().await?;
 
-    if (domains.is_some() || req.exposed.is_some()) && app.active_deployment_id.is_some() {
+    if (rename.is_some() || domains.is_some() || req.exposed.is_some())
+        && app.active_deployment_id.is_some()
+    {
         routing::sync_node(&state, &app.node_id).await?;
     }
-    let redeploy_required = app.active_deployment_id.is_some()
-        && (req.image_name.is_some()
-            || req.container_port.is_some()
-            || req.healthcheck_path.is_some()
-            || req.memory_limit_mb.is_some()
-            || req.cpu_limit.is_some()
-            || req.env.is_some()
-            || req.volumes.is_some()
-            || req.git_repo_url.is_some()
-            || req.git_branch.is_some()
-            || req.build_method.is_some()
-            || req.compose_yaml.is_some()
-            || req.compose_service.is_some());
+    // Other apps reach this one by name: move the running container's alias now.
+    // Should that fail, the next deployment publishes it.
+    let mut alias_stale = false;
+    if let (Some(name), Some(container)) = (&rename, &app.active_container_id) {
+        let executor = state.registry.get(&app.node_id)?;
+        if let Err(err) = executor.publish_alias(container, name).await {
+            tracing::warn!(app = %name, error = %err, "could not move the internal hostname");
+            alias_stale = true;
+        }
+    }
+    let redeploy_required = alias_stale
+        || (app.active_deployment_id.is_some()
+            && (req.image_name.is_some()
+                || req.container_port.is_some()
+                || req.healthcheck_path.is_some()
+                || req.memory_limit_mb.is_some()
+                || req.cpu_limit.is_some()
+                || req.env.is_some()
+                || req.volumes.is_some()
+                || req.git_repo_url.is_some()
+                || req.git_branch.is_some()
+                || req.build_method.is_some()
+                || req.compose_yaml.is_some()
+                || req.compose_service.is_some()));
     Ok(Json(UpdateResponse {
         detail: detail(&state, &id).await?,
         redeploy_required,
@@ -1015,7 +1069,7 @@ async fn remove(
     if app.deploy_type == "compose" {
         // `down` also removes the project's networks (and volumes when requested).
         executor
-            .remove_compose(&compose_project(&app.name), query.remove_volumes)
+            .remove_compose(&compose_project(&app.resource_name), query.remove_volumes)
             .await?;
     } else if let Some(container) = &app.active_container_id {
         executor.remove_container(container).await?;
@@ -1027,7 +1081,10 @@ async fn remove(
     routing::sync_node(&state, &app.node_id).await?;
 
     if query.remove_volumes && app.deploy_type != "compose" {
-        let names: Vec<String> = volumes.iter().map(|v| volume_name(&app.name, v)).collect();
+        let names: Vec<String> = volumes
+            .iter()
+            .map(|v| volume_name(&app.resource_name, v))
+            .collect();
         executor.remove_volumes(&names).await?;
     }
     for path in logs.into_iter().flatten() {
@@ -1503,7 +1560,7 @@ fn compose_service_view(
     config: ComposeServiceConfig,
     container: Option<&ContainerHealth>,
 ) -> ComposeServiceView {
-    let container_name = compose_container_name(&app.name, &service);
+    let container_name = compose_container_name(&app.resource_name, &service);
     ComposeServiceView {
         exposed: app.compose_service.as_deref() == Some(service.as_str()),
         name: service,
@@ -1537,7 +1594,7 @@ async fn list_services(
             .services
             .into_iter()
             .map(|service| {
-                let name = compose_container_name(&app.name, &service);
+                let name = compose_container_name(&app.resource_name, &service);
                 let config = compose_service_config(&compose.document, &service);
                 compose_service_view(&app, service, config, containers.get(&name))
             })
@@ -1575,7 +1632,7 @@ async fn update_service(
 
     let document = validate::compose::parse(&updated_yaml)?;
     let containers = managed_compose_containers(&state, &app).await?;
-    let container_name = compose_container_name(&app.name, &service);
+    let container_name = compose_container_name(&app.resource_name, &service);
     let config = compose_service_config(&document, &service);
     Ok(Json(ServiceUpdateResponse {
         service: compose_service_view(&app, service, config, containers.get(&container_name)),
@@ -1612,7 +1669,7 @@ async fn service_control(
             "a deployment is in progress; wait for it to finish".into(),
         ));
     }
-    let expected_name = compose_container_name(&app.name, &service);
+    let expected_name = compose_container_name(&app.resource_name, &service);
     let containers = managed_compose_containers(&state, &app).await?;
     let container = containers.get(&expected_name).ok_or_else(|| {
         AppError::Conflict(format!(
@@ -1646,7 +1703,7 @@ async fn service_logs(
     let app = fetch_app(&state, &id).await?;
     let compose = compose_document(&state, &app).await?;
     check_compose_service(Some(&service), &compose.services)?;
-    let expected_name = compose_container_name(&app.name, &service);
+    let expected_name = compose_container_name(&app.resource_name, &service);
     let containers = managed_compose_containers(&state, &app).await?;
     let container = containers.get(&expected_name).ok_or_else(|| {
         AppError::Conflict(format!(

@@ -65,7 +65,7 @@ pub async fn prune_app(
     state: &AppState,
     executor: &Arc<dyn NodeExecutor>,
     app_id: &str,
-    app_name: &str,
+    resource_name: &str,
 ) -> AppResult<Vec<String>> {
     let keep_images = config(state).await?.keep_images;
     let mut keep: Vec<String> = sqlx::query_scalar(
@@ -90,7 +90,7 @@ pub async fn prune_app(
             keep.push(image);
         }
     }
-    executor.prune_images(app_name, &keep).await
+    executor.prune_images(resource_name, &keep).await
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -107,16 +107,16 @@ pub struct CleanupReport {
 /// Per-app or per-node failures are reported, not fatal.
 pub async fn cleanup(state: &AppState) -> AppResult<CleanupReport> {
     let mut report = CleanupReport::default();
-    let apps: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT id, name, node_id FROM apps ORDER BY name")
+    let apps: Vec<(String, String, String, String)> =
+        sqlx::query_as("SELECT id, name, resource_name, node_id FROM apps ORDER BY name")
             .fetch_all(&state.db)
             .await?;
-    for (app_id, name, node_id) in apps {
+    for (app_id, name, resource_name, node_id) in apps {
         let result = async {
             let executor = state.registry.get(&node_id)?;
             let lock = state.deploy_locks.get(&app_id);
             let _guard = lock.lock().await;
-            prune_app(state, &executor, &app_id, &name).await
+            prune_app(state, &executor, &app_id, &resource_name).await
         }
         .await;
         match result {

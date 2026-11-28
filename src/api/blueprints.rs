@@ -165,6 +165,7 @@ async fn deploy(
         .to_string();
     validate::image_tag(&image_tag)?;
     validate::image_ref(&format!("{}:{image_tag}", blueprint.image))?;
+    super::apps::check_name_available(&state, &name, None).await?;
     let compose = blueprint.compose.replace("${IMAGE_TAG}", &image_tag);
     for (key, value) in &req.env {
         let Some(spec) = blueprint.env.get(key) else {
@@ -214,11 +215,12 @@ async fn deploy(
     }
     let mut tx = state.db.begin().await?;
     sqlx::query(
-        "INSERT INTO apps (id, project_id, name, deploy_type, compose_yaml, compose_service, container_port, exposed) \
-         VALUES (?, ?, ?, 'compose', ?, ?, ?, ?)",
+        "INSERT INTO apps (id, project_id, name, resource_name, deploy_type, compose_yaml, compose_service, container_port, exposed) \
+         VALUES (?, ?, ?, ?, 'compose', ?, ?, ?, ?)",
     )
     .bind(&app_id)
     .bind(&req.project_id)
+    .bind(&name)
     .bind(&name)
         .bind(&compose)
     .bind(&blueprint.service)

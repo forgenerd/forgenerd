@@ -62,7 +62,7 @@ pub async fn deploy(
         bail!("compose_service `{exposed}` is not defined in the compose file");
     }
 
-    let project = compose_project(&spec.app_name);
+    let project = compose_project(&spec.resource_name);
     let dir = compose_dir.join(&spec.app_id);
     std::fs::create_dir_all(&dir)?;
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
@@ -96,8 +96,8 @@ pub async fn deploy(
 
     match &spec.expose_service {
         Some(service) => {
-            attach(docker, &spec.app_name, service).await?;
-            exposed_container(docker, &spec.app_name, service)
+            attach(docker, &spec.resource_name, service, &spec.alias).await?;
+            exposed_container(docker, &spec.resource_name, service)
                 .await
                 .map(Some)
         }
@@ -152,39 +152,46 @@ pub fn inject(mut stack: Value, spec: &ComposeSpec) -> Result<Value> {
     Ok(stack)
 }
 
-/// Connect the exposed service to `forgenerd-internal` (alias = app name) unless it is
-/// already connected. Idempotent across redeploys.
-async fn attach(docker: &Docker, app_name: &str, service: &str) -> Result<()> {
-    let name = compose_container_name(app_name, service);
+/// Connect the exposed service to `forgenerd-internal` with `alias` (the app name) as its
+/// alias. Idempotent across redeploys; reconnects when the alias changed (app renamed).
+async fn attach(docker: &Docker, resource_name: &str, service: &str, alias: &str) -> Result<()> {
+    let name = compose_container_name(resource_name, service);
     let info = docker.inspect_container(&name, None).await?;
-    let connected = info
+    let endpoint = info
         .network_settings
         .and_then(|s| s.networks)
-        .is_some_and(|n| n.contains_key(NETWORK));
-    if connected {
-        return Ok(());
+        .and_then(|mut n| n.remove(NETWORK));
+    match endpoint {
+        Some(e)
+            if e.aliases
+                .as_ref()
+                .is_some_and(|a| a.iter().any(|a| a == alias)) =>
+        {
+            Ok(())
+        }
+        Some(_) => super::container::publish_alias(docker, &name, alias).await,
+        None => docker
+            .connect_network(
+                NETWORK,
+                bollard::models::NetworkConnectRequest {
+                    container: name.clone(),
+                    endpoint_config: Some(bollard::models::EndpointSettings {
+                        aliases: Some(vec![alias.to_string()]),
+                        ..Default::default()
+                    }),
+                },
+            )
+            .await
+            .with_context(|| format!("attaching {name} to {NETWORK}")),
     }
-    docker
-        .connect_network(
-            NETWORK,
-            bollard::models::NetworkConnectRequest {
-                container: name.clone(),
-                endpoint_config: Some(bollard::models::EndpointSettings {
-                    aliases: Some(vec![app_name.to_string()]),
-                    ..Default::default()
-                }),
-            },
-        )
-        .await
-        .with_context(|| format!("attaching {name} to {NETWORK}"))
 }
 
 async fn exposed_container(
     docker: &Docker,
-    app_name: &str,
+    resource_name: &str,
     service: &str,
 ) -> Result<RunningContainer> {
-    let name = compose_container_name(app_name, service);
+    let name = compose_container_name(resource_name, service);
     let info = docker
         .inspect_container(&name, None)
         .await
@@ -233,7 +240,8 @@ mod tests {
     fn spec(expose: Option<&str>) -> ComposeSpec {
         ComposeSpec {
             app_id: "app-1".into(),
-            app_name: "shop".into(),
+            resource_name: "shop".into(),
+            alias: "shop".into(),
             deployment_id: "d".into(),
             compose_yaml: String::new(),
             env: Default::default(),

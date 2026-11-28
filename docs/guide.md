@@ -66,6 +66,12 @@ into your git host. Pushes to the configured branch trigger a deploy.
 Apps reach each other on the internal network by app name, for example
 `postgres://main-db:5432`.
 
+To rename an app, click the pencil next to its name. Its default domain moves to
+`<new-name>.example.com` and a certificate is issued for it; the old domain stops
+serving. Its internal address changes too, so update apps that connect to it by the old
+name. Containers, volumes and backups keep their original names, so that name stays
+reserved for this app.
+
 ## Backups
 
 Add an S3 target on the **Backups** page, then create backup jobs:

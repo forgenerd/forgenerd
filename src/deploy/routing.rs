@@ -80,6 +80,7 @@ impl PublicNames {
 struct RoutedApp {
     id: String,
     name: String,
+    resource_name: String,
     active_deployment_id: String,
     container_port: i64,
     deploy_type: String,
@@ -91,7 +92,7 @@ pub async fn sync_node(state: &AppState, node_id: &str) -> AppResult<()> {
     let _guard = lock.lock().await;
 
     let apps = sqlx::query_as::<_, RoutedApp>(
-        "SELECT id, name, active_deployment_id, container_port, deploy_type, compose_service \
+        "SELECT id, name, resource_name, active_deployment_id, container_port, deploy_type, compose_service \
          FROM apps WHERE node_id = ? AND active_deployment_id IS NOT NULL AND exposed = 1 \
          ORDER BY name",
     )
@@ -114,9 +115,9 @@ pub async fn sync_node(state: &AppState, node_id: &str) -> AppResult<()> {
             let Some(service) = app.compose_service.as_deref() else {
                 continue;
             };
-            compose_container_name(&app.name, service)
+            compose_container_name(&app.resource_name, service)
         } else {
-            container_name(&app.name, &app.active_deployment_id)
+            container_name(&app.resource_name, &app.active_deployment_id)
         };
         let upstream = format!("{container}:{}", app.container_port);
         let hosts = names

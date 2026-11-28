@@ -211,7 +211,7 @@ async fn execute(
 
     let spec = ContainerSpec {
         app_id: app.id.clone(),
-        app_name: app.name.clone(),
+        resource_name: app.resource_name.clone(),
         deployment_id: deployment_id.to_string(),
         image: image_ref,
         env: decrypt_env(state, app_id).await?,
@@ -333,7 +333,9 @@ async fn execute(
     log.line("deployment healthy".into()).await;
 
     // Keep the images of recent healthy deployments for rollback; drop the rest.
-    if let Err(err) = crate::maintenance::prune_app(state, &executor, app_id, &app.name).await {
+    if let Err(err) =
+        crate::maintenance::prune_app(state, &executor, app_id, &app.resource_name).await
+    {
         log.line(format!("warning: image pruning failed: {err}"))
             .await;
     }
@@ -355,7 +357,8 @@ async fn execute_compose(
         .await?;
     let spec = ComposeSpec {
         app_id: app.id.clone(),
-        app_name: app.name.clone(),
+        resource_name: app.resource_name.clone(),
+        alias: app.name.clone(),
         deployment_id: deployment_id.to_string(),
         compose_yaml: yaml.ok_or_else(|| AppError::validation("app has no compose_yaml"))?,
         env: decrypt_env(state, &app.id).await?,
@@ -431,7 +434,7 @@ async fn build_spec(state: &AppState, app: &App, deployment_id: &str) -> AppResu
         .transpose()?;
     Ok(BuildSpec::Git {
         app_id: app.id.clone(),
-        app_name: app.name.clone(),
+        resource_name: app.resource_name.clone(),
         deployment_id: deployment_id.to_string(),
         repo_url: app
             .git_repo_url

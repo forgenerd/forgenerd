@@ -42,7 +42,7 @@ pub struct Project {
 #[macro_export]
 macro_rules! app_columns {
     () => {
-        "id, project_id, node_id, name, deploy_type, image_name, git_repo_url, git_branch, \
+        "id, project_id, node_id, name, resource_name, deploy_type, image_name, git_repo_url, git_branch, \
          build_method, compose_service, container_port, healthcheck_path, active_container_id, \
          active_deployment_id, status, exposed, memory_limit_mb, cpu_limit, health_timeout_secs, \
          created_at, updated_at"
@@ -54,7 +54,13 @@ pub struct App {
     pub id: String,
     pub project_id: String,
     pub node_id: String,
+    /// DNS-safe slug: the default hostname `<name>.<root_domain>` and the internal
+    /// network alias. Can be renamed.
     pub name: String,
+    /// Names the app's Docker resources and backup prefixes; fixed at creation so a
+    /// rename never orphans volumes, images or backups.
+    #[serde(skip)]
+    pub resource_name: String,
     pub deploy_type: String,
     pub image_name: Option<String>,
     pub git_repo_url: Option<String>,

@@ -89,14 +89,14 @@ impl NodeExecutor for FakeExecutor {
                 })
             }
             BuildSpec::Git {
-                app_name,
+                resource_name,
                 deployment_id,
                 repo_url,
                 ..
             } => {
                 let _ = log_tx.send(format!("fake clone {repo_url}")).await;
                 Ok(PreparedImage {
-                    image_ref: format!("forgenerd/{app_name}:{deployment_id}"),
+                    image_ref: format!("forgenerd/{resource_name}:{deployment_id}"),
                     commit_sha: Some("abc123".into()),
                 })
             }
@@ -106,7 +106,7 @@ impl NodeExecutor for FakeExecutor {
         self.started.lock().unwrap().push(spec.clone());
         Ok(RunningContainer {
             id: fake_container_id(&spec.deployment_id),
-            name: container_name(&spec.app_name, &spec.deployment_id),
+            name: container_name(&spec.resource_name, &spec.deployment_id),
             ip: "10.0.0.2".into(),
         })
     }
@@ -168,7 +168,7 @@ impl NodeExecutor for FakeExecutor {
         let _ = log_tx
             .send(format!(
                 "fake compose up {}",
-                compose_project(&spec.app_name)
+                compose_project(&spec.resource_name)
             ))
             .await;
         self.composes.lock().unwrap().push(spec.clone());
@@ -177,7 +177,7 @@ impl NodeExecutor for FakeExecutor {
             .as_ref()
             .map(|service| RunningContainer {
                 id: format!("compose-{}-{service}", spec.app_id),
-                name: compose_container_name(&spec.app_name, service),
+                name: compose_container_name(&spec.resource_name, service),
                 ip: "10.0.0.9".into(),
             }))
     }

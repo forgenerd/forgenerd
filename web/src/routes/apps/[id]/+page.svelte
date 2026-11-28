@@ -2,7 +2,7 @@
 	import Icon from '#lib/components/Icon.svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { get, post, del, errorMessage, ApiError, type AppDetail, type BlueprintDeployed } from '#lib/api.ts';
+	import { get, post, patch, del, errorMessage, ApiError, type AppDetail, type BlueprintDeployed } from '#lib/api.ts';
 	import { notify } from '#lib/toast.svelte.ts';
 	import { internalAddress } from '#lib/types-board.ts';
 	import { ago } from '#lib/format.ts';
@@ -105,6 +105,33 @@
 		}
 	}
 
+	let renameOpen = $state(false);
+	let renaming = $state(false);
+	let newName = $state('');
+	const renameTo = $derived(newName.trim().toLowerCase());
+	// The default domain follows the name: `<name>.<root_domain>`.
+	const renamedDomain = $derived(app?.default_domain?.startsWith(`${app.name}.`) && renameTo ? renameTo + app.default_domain.slice(app.name.length) : null);
+	function openRename() {
+		newName = app?.name ?? '';
+		renameOpen = true;
+	}
+	async function rename() {
+		if (!app || !renameTo || renameTo === app.name) {
+			renameOpen = false;
+			return;
+		}
+		renaming = true;
+		try {
+			app = await patch<AppDetail>(`/apps/${app.id}`, { name: renameTo });
+			notify(app.redeploy_required ? `Renamed to ${renameTo}. Redeploy to move its internal address.` : `Renamed to ${renameTo}.`);
+			renameOpen = false;
+		} catch (e) {
+			notify(errorMessage(e), 'bad');
+		} finally {
+			renaming = false;
+		}
+	}
+
 	const typeIcon = { draft: 'settings', image: 'deployed_code', git: 'commit', compose: 'stacks' } as const;
 	const deployed = $derived(!!app?.active_deployment_id);
 	const inFlight = $derived(!!app?.deployments.some((d) => d.status === 'queued' || d.status === 'building'));
@@ -135,6 +162,7 @@
 		<div class="min-w-0">
 			<div class="flex flex-wrap items-center gap-3">
 				<h1 class="page-title">{app.name}</h1>
+				<button class="btn btn-ghost btn-sm btn-icon" aria-label="Rename {app.name}" title="Rename app" onclick={openRename}><Icon name="edit" size={17} /></button>
 				<Status status={app.status} />
 			</div>
 			<div class="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted">
@@ -256,6 +284,24 @@
 		{/if}
 	</div>
 {/if}
+
+<Confirm bind:open={renameOpen} title="Rename {app?.name ?? 'app'}" confirmLabel="Rename" busy={renaming} onconfirm={rename}>
+	<label class="block text-text">
+		<span class="label">Name</span>
+		<input
+			class="input mono"
+			bind:value={newName}
+			maxlength="63"
+			spellcheck="false"
+			autocomplete="off"
+			onkeydown={(e) => e.key === 'Enter' && rename()}
+		/>
+	</label>
+	{#if renamedDomain && renameTo !== app?.name}
+		<p class="mt-3">Its default domain moves to <code class="text-text">{renamedDomain}</code>, with a new TLS certificate issued for it. The old domain stops serving.</p>
+	{/if}
+	<p class="mt-2">Other apps reach it at the new name; update any that use <code class="text-text">{app?.name}</code>. Data volumes are kept.</p>
+</Confirm>
 
 <Confirm bind:open={deleteOpen} title="Delete {app?.name ?? 'app'}?" confirmLabel="Delete app" danger busy={deleting} onconfirm={remove}>
 	Stops its containers and removes its routes, config and history. This cannot be undone.

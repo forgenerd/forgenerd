@@ -123,7 +123,7 @@ impl NodeExecutor for LocalDockerExecutor {
             }
             BuildSpec::Git {
                 app_id,
-                app_name,
+                resource_name,
                 deployment_id,
                 repo_url,
                 branch,
@@ -142,7 +142,7 @@ impl NodeExecutor for LocalDockerExecutor {
                     .map_err(|e| internal(anyhow!(e)))?;
                 let request = BuildRequest {
                     app_id,
-                    app_name,
+                    resource_name,
                     deployment_id,
                     repo_url,
                     branch,
@@ -242,12 +242,16 @@ impl NodeExecutor for LocalDockerExecutor {
             .await
             .map_err(internal)
     }
-    async fn prune_images(&self, app_name: &str, keep: &[String]) -> Result<Vec<String>, AppError> {
-        let removed = container::prune_images(&self.docker, app_name, keep)
+    async fn prune_images(
+        &self,
+        resource_name: &str,
+        keep: &[String],
+    ) -> Result<Vec<String>, AppError> {
+        let removed = container::prune_images(&self.docker, resource_name, keep)
             .await
             .map_err(internal)?;
         if !removed.is_empty() {
-            tracing::info!(app = app_name, ?removed, "pruned old images");
+            tracing::info!(app = resource_name, ?removed, "pruned old images");
         }
         Ok(removed)
     }
