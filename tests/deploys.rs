@@ -408,6 +408,21 @@ async fn git_webhooks_verify_and_filter_branch() {
     .await;
     assert_eq!(res.status, StatusCode::ACCEPTED);
 
+    // Saving the git settings again keeps the secret the git host is configured with.
+    let res = t
+        .post(
+            &format!("/api/v1/apps/{app_id}/deployment"),
+            json!({"deploy_type": "git", "git_repo_url": "https://github.com/acme/api2.git", "git_branch": "prod"}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let info = t
+        .get(&format!("/api/v1/apps/{app_id}/webhook"), Some(&auth))
+        .await
+        .json();
+    assert_eq!(info["secret"], secret.as_str());
+
     // Image apps have no webhook.
     let pid = t.get("/api/v1/projects", Some(&auth)).await.json()[0]["id"]
         .as_str()

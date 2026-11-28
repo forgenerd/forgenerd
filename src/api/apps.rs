@@ -431,10 +431,22 @@ async fn configure_deployment(
             }
             None => None,
         };
-        let webhook_secret_enc = state.cipher.encrypt(
-            &crate::auth::new_token(),
-            &aad("apps", &id, "webhook_secret_enc"),
-        )?;
+        // Keep the secret of an app that is already git: git hosts are configured with it.
+        let existing: Option<String> = if app.deploy_type == "git" {
+            sqlx::query_scalar("SELECT webhook_secret_enc FROM apps WHERE id = ?")
+                .bind(&id)
+                .fetch_one(&state.db)
+                .await?
+        } else {
+            None
+        };
+        let webhook_secret_enc = match existing {
+            Some(enc) => enc,
+            None => state.cipher.encrypt(
+                &crate::auth::new_token(),
+                &aad("apps", &id, "webhook_secret_enc"),
+            )?,
+        };
         (
             Some(repo.to_string()),
             Some(branch),
