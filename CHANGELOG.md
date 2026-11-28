@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.1](https://github.com/forgenerd/forgenerd/compare/v0.4.0...v0.4.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* clone over ssh when an https repo url has a deploy key ([fe88db0](https://github.com/forgenerd/forgenerd/commit/fe88db0d8e519bfb0bf194bbea313c7f745d77fe))
+* mark failed deployment and app status in one transaction ([ecc2b94](https://github.com/forgenerd/forgenerd/commit/ecc2b942e1ac3d12cad44f792b9c5f3c07be470b))
+
 ## [0.4.0](https://github.com/forgenerd/forgenerd/compare/v0.3.0...v0.4.0) (2026-11-27)
 
 
