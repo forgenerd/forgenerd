@@ -1,5 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import Icon from '#lib/components/Icon.svelte';
 
 	let {
 		open = $bindable(false),
@@ -38,6 +39,6 @@
 	</div>
 	<div class="flex justify-end gap-2 border-t border-line px-5 py-3">
 		<button class="btn" onclick={() => (open = false)}>Cancel</button>
-		<button class="btn {danger ? 'btn-danger' : 'btn-primary'}" disabled={busy} onclick={onconfirm}>{confirmLabel}</button>
+		<button class="btn {danger ? 'btn-danger' : 'btn-primary'}" disabled={busy} aria-busy={busy} onclick={onconfirm}>{#if busy}<Icon name="progress_activity" size={18} class="animate-spin motion-reduce:animate-none" />{/if}{confirmLabel}</button>
 	</div>
 </dialog>
