@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.0](https://github.com/forgenerd/forgenerd/compare/v0.4.0...v0.5.0) (2026-11-28)
+
+
+### Features
+
+* show a spinner on the confirm button while busy ([0f54706](https://github.com/forgenerd/forgenerd/commit/0f5470660b39e6bdd39ebfbc40122530f268a526))
+
+
+### Bug Fixes
+
+* clone over ssh when an https repo url has a deploy key ([fe88db0](https://github.com/forgenerd/forgenerd/commit/fe88db0d8e519bfb0bf194bbea313c7f745d77fe))
+* mark failed deployment and app status in one transaction ([ecc2b94](https://github.com/forgenerd/forgenerd/commit/ecc2b942e1ac3d12cad44f792b9c5f3c07be470b))
+
 ## [0.4.0](https://github.com/forgenerd/forgenerd/compare/v0.3.0...v0.4.0) (2026-11-27)
 
 
