@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/forgenerd/forgenerd/compare/v0.10.0...v0.10.1) (2026-11-29)
+
+
+### Bug Fixes
+
+* make panel updates reliable and visible ([#16](https://github.com/forgenerd/forgenerd/issues/16)) ([12bf788](https://github.com/forgenerd/forgenerd/commit/12bf788fbf9deae6c441142172085524c6ab381a))
+
 ## [0.10.0](https://github.com/forgenerd/forgenerd/compare/v0.9.0...v0.10.0) (2026-11-29)
 
 
