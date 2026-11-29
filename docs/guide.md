@@ -80,6 +80,21 @@ serving. Its internal address changes too, so update apps that connect to it by 
 name. Containers, volumes and backups keep their original names, so that name stays
 reserved for this app.
 
+### Private images
+
+To deploy images from a private registry, add a login under **Settings > Container
+registries**: the registry host (for example `ghcr.io`, `registry.gitlab.com` or
+`docker.io`), a username and an access token with read access. Each deploy uses the
+login that matches its image's registry, whether it's an image app, a service in a
+Compose stack or the base image of a Dockerfile build. Images without a registry host,
+like `acme/api`, come from Docker Hub, so a `docker.io` login also lifts Docker Hub's
+anonymous pull limit.
+
+Logins are encrypted at rest and never shown again. To change one, remove it and add it
+again. forgenerd never runs `docker login`: each build or Compose deploy gets a
+temporary Docker config that is deleted when it finishes. Registries with short-lived
+tokens, such as AWS ECR, are not supported yet.
+
 ## Backups
 
 Add an S3 target on the **Backups** page, then create backup jobs:

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Icon from '#lib/components/Icon.svelte';
 	import { onMount } from 'svelte';
-	import { get, post, patch, del, errorMessage, type ApiToken, type Settings } from '#lib/api.ts';
+	import { get, post, patch, del, errorMessage, type ApiToken, type Registry, type Settings } from '#lib/api.ts';
 	import { ago } from '#lib/format.ts';
 	import { notify } from '#lib/toast.svelte.ts';
 	import { session } from '#lib/session.svelte.ts';
@@ -21,10 +21,15 @@
 
 	onMount(async () => {
 		try {
-			const [nextSettings, nextTokens] = await Promise.all([get<Settings>('/settings'), get<ApiToken[]>('/auth/tokens')]);
+			const [nextSettings, nextTokens, nextRegistries] = await Promise.all([
+				get<Settings>('/settings'),
+				get<ApiToken[]>('/auth/tokens'),
+				get<Registry[]>('/registries')
+			]);
 			settings = nextSettings;
 			root = settings.root_domain ?? '';
 			tokens = nextTokens;
+			registries = nextRegistries;
 		} catch (e) {
 			loadError = errorMessage(e);
 		} finally {
@@ -66,6 +71,46 @@
 	async function confirmed() {
 		if (pending) await revoke(pending);
 		confirmOpen = false;
+	}
+	// Registry logins
+	let registries = $state<Registry[]>([]);
+	let registryHost = $state('');
+	let registryUser = $state('');
+	let registryPassword = $state('');
+	let registryBusy = $state(false);
+	let registryError = $state('');
+	let pendingRegistry = $state<Registry | null>(null);
+	let registryConfirmOpen = $state(false);
+	async function addRegistry(e: SubmitEvent) {
+		e.preventDefault();
+		registryBusy = true;
+		registryError = '';
+		try {
+			const r = await post<Registry>('/registries', { host: registryHost, username: registryUser, password: registryPassword });
+			registryHost = registryUser = registryPassword = '';
+			registries = await get<Registry[]>('/registries');
+			notify(`Added a login for ${r.host}.`);
+		} catch (err) {
+			registryError = errorMessage(err);
+		} finally {
+			registryBusy = false;
+		}
+	}
+	function askRemoveRegistry(r: Registry) {
+		pendingRegistry = r;
+		registryConfirmOpen = true;
+	}
+	async function removeRegistry() {
+		const r = pendingRegistry;
+		registryConfirmOpen = false;
+		if (!r) return;
+		try {
+			await del(`/registries/${r.id}`);
+			registries = await get<Registry[]>('/registries');
+			notify(`Removed the login for ${r.host}.`);
+		} catch (err) {
+			notify(errorMessage(err), 'bad');
+		}
 	}
 	// Password change
 	let currentPassword = $state('');
@@ -160,6 +205,38 @@
 </form>
 
 <section class="panel mt-6">
+	<div class="panel-head"><h2>Container registries</h2></div>
+	<p class="border-b border-line px-5 py-3 text-[13px] text-muted">
+		Logins for private images. Image apps, Compose stacks and Dockerfile builds use the login matching the image's registry, for example <code>ghcr.io</code>. Use an access token with read access instead of your password.
+	</p>
+	<ul class="divide-y divide-line">
+		{#each registries as r (r.id)}
+			<li class="flex items-center gap-3 px-5 py-3">
+				<code class="flex-1 font-medium">{r.host}</code>
+				<span class="text-xs text-muted">{r.username} · added {ago(r.created_at)}</span>
+				<button class="btn btn-ghost btn-sm text-bad" onclick={() => askRemoveRegistry(r)}><Icon name="delete" size={17} /> Remove</button>
+			</li>
+		{:else}<li class="px-5 py-5 text-center text-[13px] text-muted">No registry logins. Public images need none.</li>{/each}
+	</ul>
+	<form class="grid gap-3 border-t border-line p-5 sm:grid-cols-[1fr_1fr_1fr_auto] sm:items-end" onsubmit={addRegistry}>
+		<label>
+			<span class="label">Registry</span>
+			<input class="input" bind:value={registryHost} required maxlength="253" placeholder="ghcr.io" spellcheck="false" autocomplete="off" />
+		</label>
+		<label>
+			<span class="label">Username</span>
+			<input class="input" bind:value={registryUser} required maxlength="256" spellcheck="false" autocomplete="off" />
+		</label>
+		<label>
+			<span class="label">Access token</span>
+			<input class="input" type="password" bind:value={registryPassword} required maxlength="4096" autocomplete="new-password" />
+		</label>
+		<button class="btn" disabled={registryBusy}>{#if registryBusy}<Icon name="progress_activity" size={18} class="animate-spin motion-reduce:animate-none" />{:else}<Icon name="add" size={18} />{/if} Add login</button>
+		{#if registryError}<p role="alert" class="text-[13px] text-bad sm:col-span-4">{registryError}</p>{/if}
+	</form>
+</section>
+
+<section class="panel mt-6">
 	<div class="panel-head"><h2>API tokens</h2></div>
 	{#if created}
 		<div class="border-b border-line bg-warn-soft p-5">
@@ -186,6 +263,10 @@
 	</form>
 </section>
 {/if}
+
+<Confirm bind:open={registryConfirmOpen} title="Remove registry login?" confirmLabel="Remove" danger onconfirm={removeRegistry}>
+	{#if pendingRegistry}{`Deploys that pull private images from ${pendingRegistry.host} will fail until a login is added again. Running apps keep running.`}{/if}
+</Confirm>
 
 <Confirm bind:open={confirmOpen} title="Revoke API token?" confirmLabel="Revoke" danger onconfirm={confirmed}>
 	{#if pending}{`${pending.name} stops working immediately. Scripts using it will get 401 errors.`}{/if}

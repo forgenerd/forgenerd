@@ -7,6 +7,7 @@ mod maintenance;
 mod nodes;
 mod notifications;
 mod projects;
+mod registries;
 mod settings;
 mod webhooks;
 mod ws;
@@ -95,6 +96,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/maintenance", maintenance::routes())
         .nest("/notifications", notifications::routes())
         .nest("/blueprints", blueprints::routes())
+        .nest("/registries", registries::routes())
         .nest("/s3-targets", backups::s3_routes())
         .nest("/backups", backups::backup_routes())
         .fallback(|| async { AppError::NotFound });

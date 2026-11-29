@@ -104,7 +104,7 @@ pub async fn ensure_container(docker: &Docker, paths: &CaddyPaths) -> Result<()>
 
     tracing::info!(image = IMAGE, "creating proxy container");
     if docker.inspect_image(IMAGE).await.is_err() {
-        docker::pull_image(docker, IMAGE, &mut |line| tracing::info!("{line}")).await?;
+        docker::pull_image(docker, IMAGE, None, &mut |line| tracing::info!("{line}")).await?;
     }
     let bind = |port: &str| {
         (

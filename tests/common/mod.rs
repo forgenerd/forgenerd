@@ -85,7 +85,7 @@ impl NodeExecutor for FakeExecutor {
         let _hold = self.hold_builds.lock().await;
         self.builds.lock().unwrap().push(spec.clone());
         match spec {
-            BuildSpec::Pull { image } => {
+            BuildSpec::Pull { image, .. } => {
                 let _ = log_tx.send(format!("fake pull {image}")).await;
                 Ok(PreparedImage {
                     image_ref: image.clone(),
