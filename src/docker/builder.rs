@@ -12,8 +12,8 @@ use base64::engine::general_purpose::STANDARD;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::run_logged;
-use crate::executor::BuildMethod;
+use super::{RegistryConfig, run_logged};
+use crate::executor::{BuildMethod, RegistryAuth};
 
 const CLONE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const BUILD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
@@ -27,6 +27,8 @@ pub struct BuildRequest<'a> {
     /// Access token (https URLs) or private deploy key (ssh URLs).
     pub credential: Option<&'a str>,
     pub method: BuildMethod,
+    /// Registry logins for private base images.
+    pub registries: &'a [RegistryAuth],
 }
 
 pub struct BuildOutput {
@@ -85,6 +87,7 @@ async fn clone_and_build(
     let _ = log.send(format!("building commit {commit_sha}")).await;
 
     let tag = image_tag(req.resource_name, req.deployment_id);
+    let registry_config = RegistryConfig::write(builds_dir, req.registries)?;
     match req.method {
         BuildMethod::Dockerfile => {
             if !workdir.join("Dockerfile").exists() {
@@ -100,6 +103,9 @@ async fn clone_and_build(
                 .args(["-t", &tag, "--"])
                 .arg(workdir)
                 .env("DOCKER_BUILDKIT", "1");
+            if let Some(config) = &registry_config {
+                config.apply(&mut docker);
+            }
             run_logged(docker, log, BUILD_TIMEOUT)
                 .await
                 .context("docker build failed")?;
@@ -107,6 +113,9 @@ async fn clone_and_build(
         BuildMethod::Railpack => {
             let mut railpack = Command::new("railpack");
             railpack.arg("build").arg(workdir).args(["--name", &tag]);
+            if let Some(config) = &registry_config {
+                config.apply(&mut railpack);
+            }
             run_logged(railpack, log, BUILD_TIMEOUT).await.map_err(|err| {
                 if is_missing_binary(&err) {
                     anyhow!("railpack is not installed on this node (it also needs a BuildKit daemon via BUILDKIT_HOST)")

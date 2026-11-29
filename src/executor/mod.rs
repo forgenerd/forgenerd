@@ -22,6 +22,8 @@ pub type LogStream = mpsc::Receiver<String>;
 pub enum BuildSpec {
     Pull {
         image: String,
+        /// Login for the image's registry, if one is configured.
+        auth: Option<RegistryAuth>,
     },
     Git {
         app_id: String,
@@ -32,7 +34,41 @@ pub enum BuildSpec {
         /// Decrypted deploy key or access token, if the repo is private.
         credential: Option<String>,
         method: BuildMethod,
+        /// Every configured registry login, for private base images.
+        registries: Vec<RegistryAuth>,
     },
+}
+
+/// Docker Hub's canonical host. Images without a registry host live there.
+pub const DOCKER_HUB: &str = "docker.io";
+
+/// Decrypted login for a private registry. `host` is normalized (`docker.io` for Docker
+/// Hub, otherwise lowercase `host[:port]`).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RegistryAuth {
+    pub host: String,
+    pub username: String,
+    pub password: String,
+}
+
+impl RegistryAuth {
+    /// Key Docker uses for this registry in credentials (`config.json` `auths`).
+    pub fn server_address(&self) -> &str {
+        if self.host == DOCKER_HUB {
+            "https://index.docker.io/v1/"
+        } else {
+            &self.host
+        }
+    }
+}
+
+impl std::fmt::Debug for RegistryAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistryAuth")
+            .field("host", &self.host)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Result of `prepare_image`.
@@ -169,6 +205,8 @@ pub struct ComposeSpec {
     pub expose_service: Option<String>,
     /// How long `docker compose up --wait` may take for services to become healthy.
     pub wait_timeout_secs: u64,
+    /// Every configured registry login, for private service images.
+    pub registries: Vec<RegistryAuth>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

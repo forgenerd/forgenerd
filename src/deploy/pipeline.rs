@@ -384,6 +384,7 @@ async fn execute_compose(
         env: decrypt_env(state, &app.id).await?,
         expose_service: app.compose_service.clone(),
         wait_timeout_secs: COMPOSE_WAIT_SECS,
+        registries: crate::registry::logins(state).await?,
     };
     let exposed = executor.deploy_compose(&spec, log.sender()).await?;
 
@@ -438,7 +439,8 @@ async fn build_spec(state: &AppState, app: &App, deployment_id: &str) -> AppResu
             .image_name
             .clone()
             .ok_or_else(|| AppError::validation("app has no image_name"))?;
-        return Ok(BuildSpec::Pull { image });
+        let auth = crate::registry::login_for_image(state, &image).await?;
+        return Ok(BuildSpec::Pull { image, auth });
     }
     let credential_enc: Option<String> =
         sqlx::query_scalar("SELECT git_credential_enc FROM apps WHERE id = ?")
@@ -466,6 +468,7 @@ async fn build_spec(state: &AppState, app: &App, deployment_id: &str) -> AppResu
             Some("railpack") => BuildMethod::Railpack,
             _ => BuildMethod::Dockerfile,
         },
+        registries: crate::registry::logins(state).await?,
     })
 }
 

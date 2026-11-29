@@ -8,16 +8,25 @@ pub mod container;
 use std::collections::HashMap;
 use std::net::IpAddr;
 
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use bollard::Docker;
+use bollard::auth::DockerCredentials;
 use bollard::errors::Error as DockerError;
 use bollard::models::NetworkCreateRequest;
 use futures_util::StreamExt;
+use serde_json::{Map, Value, json};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
+
+use crate::executor::RegistryAuth;
 
 pub const NETWORK: &str = "forgenerd-internal";
 
@@ -69,14 +78,25 @@ pub async fn ensure_network(docker: &Docker) -> Result<IpAddr> {
         .ok_or_else(|| anyhow!("network {NETWORK} has no IPv4 gateway"))
 }
 
-/// Pull `image` unless it is already present, forwarding progress lines to `log`.
-pub async fn pull_image(docker: &Docker, image: &str, log: &mut impl FnMut(String)) -> Result<()> {
+/// Pull `image` (logging in with `auth` when given), forwarding progress lines to `log`.
+pub async fn pull_image(
+    docker: &Docker,
+    image: &str,
+    auth: Option<&RegistryAuth>,
+    log: &mut impl FnMut(String),
+) -> Result<()> {
     let (from_image, tag) = split_tag(image);
     let options = bollard::query_parameters::CreateImageOptionsBuilder::new()
         .from_image(from_image)
         .tag(tag)
         .build();
-    let mut stream = docker.create_image(Some(options), None, None);
+    let credentials = auth.map(|auth| DockerCredentials {
+        username: Some(auth.username.clone()),
+        password: Some(auth.password.clone()),
+        serveraddress: Some(auth.server_address().to_string()),
+        ..Default::default()
+    });
+    let mut stream = docker.create_image(Some(options), None, credentials);
     let mut last = String::new();
     while let Some(item) = stream.next().await {
         let info = item.with_context(|| format!("pulling {image}"))?;
@@ -114,6 +134,97 @@ fn split_tag(image: &str) -> (&str, &str) {
         Some((_, tag)) => (&image[..image.len() - tag.len() - 1], tag),
         None => (image, "latest"),
     }
+}
+
+/// A private Docker CLI config directory holding registry logins, for one `docker build`,
+/// `railpack` or `docker compose` run. Removed on drop. Logins never go through
+/// `docker login`, so nothing is left in the host's own config. That config's other
+/// settings (proxies, plugin dirs, credential helpers for other registries) carry over.
+pub(crate) struct RegistryConfig {
+    dir: PathBuf,
+}
+
+impl RegistryConfig {
+    /// `Ok(None)` when no logins are configured: the CLI keeps its usual config.
+    pub fn write(parent: &Path, registries: &[RegistryAuth]) -> Result<Option<Self>> {
+        if registries.is_empty() {
+            return Ok(None);
+        }
+        let host_dir = std::env::var_os("DOCKER_CONFIG")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".docker")));
+        let host_config = host_dir
+            .as_ref()
+            .and_then(|dir| std::fs::read(dir.join("config.json")).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        let config = merge_logins(host_config, host_dir.as_deref(), registries);
+
+        std::fs::create_dir_all(parent)?;
+        let dir = parent.join(format!(".docker-{}", uuid::Uuid::now_v7().simple()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .with_context(|| format!("creating {}", dir.display()))?;
+        let this = Self { dir };
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(this.dir.join("config.json"))?;
+        std::io::Write::write_all(&mut file, &serde_json::to_vec(&config)?)?;
+        Ok(Some(this))
+    }
+
+    pub fn apply(&self, cmd: &mut Command) {
+        cmd.env("DOCKER_CONFIG", &self.dir);
+    }
+}
+
+impl Drop for RegistryConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The host's CLI config (if any) with forgenerd's logins added; they win over the
+/// host's for the same registry.
+fn merge_logins(
+    host_config: Option<Value>,
+    host_dir: Option<&Path>,
+    registries: &[RegistryAuth],
+) -> Value {
+    let mut config = host_config
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let obj = config.as_object_mut().expect("object");
+    // Contexts live in the host config dir; forgenerd always uses the default engine.
+    obj.remove("currentContext");
+    if let Some(dir) = host_dir {
+        let dirs = obj
+            .entry("cliPluginsExtraDirs")
+            .or_insert_with(|| json!([]));
+        if let Some(dirs) = dirs.as_array_mut() {
+            dirs.push(json!(dir.join("cli-plugins")));
+        }
+    }
+    let mut auths = Map::new();
+    let mut helpers = Map::new();
+    for auth in registries {
+        let token = STANDARD.encode(format!("{}:{}", auth.username, auth.password));
+        auths.insert(auth.server_address().into(), json!({ "auth": token }));
+        // An empty helper makes the CLI read this registry from `auths` even when the
+        // host config sets a `credsStore` or a helper for it.
+        helpers.insert(auth.server_address().into(), json!(""));
+        helpers.insert(auth.host.clone(), json!(""));
+    }
+    for (key, extra) in [("auths", auths), ("credHelpers", helpers)] {
+        let entry = obj.entry(key).or_insert_with(|| json!({}));
+        if !entry.is_object() {
+            *entry = json!({});
+        }
+        entry.as_object_mut().expect("object").extend(extra);
+    }
+    config
 }
 
 /// Environment for child processes that must not inherit forgenerd's own environment
@@ -180,6 +291,7 @@ pub(crate) async fn run_logged(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     #[tokio::test]
     async fn run_logged_captures_both_streams_and_exit_code() {
         let (tx, mut rx) = mpsc::channel(16);
@@ -207,6 +319,59 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("timed out"));
+    }
+
+    fn login(host: &str) -> RegistryAuth {
+        RegistryAuth {
+            host: host.into(),
+            username: "bot".into(),
+            password: "s3cret".into(),
+        }
+    }
+
+    #[test]
+    fn merges_logins_into_the_host_config() {
+        let host = json!({
+            "auths": {"other.io": {"auth": "keep"}},
+            "credsStore": "pass",
+            "credHelpers": {"ghcr.io": "gh"},
+            "currentContext": "remote",
+            "proxies": {"default": {"httpProxy": "http://proxy"}}
+        });
+        let out = merge_logins(
+            Some(host),
+            Some(Path::new("/root/.docker")),
+            &[login("ghcr.io"), login("docker.io")],
+        );
+        let token = STANDARD.encode("bot:s3cret");
+        assert_eq!(out["auths"]["other.io"]["auth"], "keep");
+        assert_eq!(out["auths"]["ghcr.io"]["auth"], token.as_str());
+        assert_eq!(
+            out["auths"]["https://index.docker.io/v1/"]["auth"],
+            token.as_str()
+        );
+        assert_eq!(out["credHelpers"]["ghcr.io"], "");
+        assert_eq!(out["credHelpers"]["https://index.docker.io/v1/"], "");
+        assert_eq!(out["credsStore"], "pass");
+        assert_eq!(out["proxies"]["default"]["httpProxy"], "http://proxy");
+        assert!(out.get("currentContext").is_none());
+        assert_eq!(out["cliPluginsExtraDirs"][0], "/root/.docker/cli-plugins");
+    }
+
+    #[test]
+    fn writes_a_private_config_and_removes_it() {
+        let parent = std::env::temp_dir().join(format!("fn-regcfg-{}", uuid::Uuid::now_v7()));
+        assert!(RegistryConfig::write(&parent, &[]).unwrap().is_none());
+        let config = RegistryConfig::write(&parent, &[login("ghcr.io")])
+            .unwrap()
+            .unwrap();
+        let file = config.dir.join("config.json");
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let dir = config.dir.clone();
+        drop(config);
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(parent);
     }
 
     #[test]

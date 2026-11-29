@@ -108,12 +108,12 @@ impl NodeExecutor for LocalDockerExecutor {
         log_tx: mpsc::Sender<String>,
     ) -> Result<PreparedImage, AppError> {
         match spec {
-            BuildSpec::Pull { image } => {
+            BuildSpec::Pull { image, auth } => {
                 let _ = log_tx.send(format!("pulling {image}")).await;
                 let mut log = |line: String| {
                     let _ = log_tx.try_send(line);
                 };
-                docker::pull_image(&self.docker, image, &mut log)
+                docker::pull_image(&self.docker, image, auth.as_ref(), &mut log)
                     .await
                     .map_err(internal)?;
                 Ok(PreparedImage {
@@ -129,6 +129,7 @@ impl NodeExecutor for LocalDockerExecutor {
                 branch,
                 credential,
                 method,
+                registries,
             } => {
                 if self.build_permit.available_permits() == 0 {
                     let _ = log_tx
@@ -148,6 +149,7 @@ impl NodeExecutor for LocalDockerExecutor {
                     branch,
                     credential: credential.as_deref(),
                     method: *method,
+                    registries,
                 };
                 let output = builder::build(&self.builds_dir, &request, &log_tx)
                     .await

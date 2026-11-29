@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-use super::{NETWORK, minimal_env, run_logged};
+use super::{NETWORK, RegistryConfig, minimal_env, run_logged};
 use crate::executor::{ComposeSpec, RunningContainer, compose_container_name, compose_project};
 use crate::validate::compose as policy;
 
@@ -79,7 +79,11 @@ pub async fn deploy(
         let _ = log
             .send(format!("starting compose project {project}"))
             .await;
+        let registry_config = RegistryConfig::write(&dir, &spec.registries)?;
         let mut up = compose_cmd(&project, &spec.env);
+        if let Some(config) = &registry_config {
+            config.apply(&mut up);
+        }
         up.arg("-f")
             .arg(&generated)
             .args(["up", "-d", "--remove-orphans", "--wait", "--wait-timeout"])
@@ -247,6 +251,7 @@ mod tests {
             env: Default::default(),
             expose_service: expose.map(String::from),
             wait_timeout_secs: 60,
+            registries: Vec::new(),
         }
     }
 

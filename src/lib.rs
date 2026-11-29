@@ -12,4 +12,5 @@ pub mod maintenance;
 pub mod notify;
 pub mod panel_backup;
 pub mod proxy;
+pub mod registry;
 pub mod validate;

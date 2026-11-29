@@ -300,6 +300,13 @@ export interface ApiToken {
 	created_at: string;
 }
 
+export interface Registry {
+	id: string;
+	host: string;
+	username: string;
+	created_at: string;
+}
+
 export interface Settings {
 	root_domain: string | null;
 	panel_domain: string | null;
