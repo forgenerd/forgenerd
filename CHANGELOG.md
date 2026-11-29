@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/forgenerd/forgenerd/compare/v0.6.1...v0.7.0) (2026-11-29)
+
+
+### Features
+
+* run a release command before each new version takes traffic ([#9](https://github.com/forgenerd/forgenerd/issues/9)) ([1630aad](https://github.com/forgenerd/forgenerd/commit/1630aadbf253da5443a63d0f5b0aa8ac73c57dcf))
+
 ## [0.6.1](https://github.com/forgenerd/forgenerd/compare/v0.6.0...v0.6.1) (2026-11-28)
 
 
