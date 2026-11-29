@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/forgenerd/forgenerd/compare/v0.9.0...v0.10.0) (2026-11-29)
+
+
+### Features
+
+* run scheduled jobs in an app's image ([#14](https://github.com/forgenerd/forgenerd/issues/14)) ([5f3f616](https://github.com/forgenerd/forgenerd/commit/5f3f616a022c313d5ac21de77c74ad1c3c99f0ec))
+
 ## [0.9.0](https://github.com/forgenerd/forgenerd/compare/v0.8.0...v0.9.0) (2026-11-29)
 
 
