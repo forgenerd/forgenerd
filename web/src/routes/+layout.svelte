@@ -119,17 +119,19 @@
 			<nav class="shell-nav" aria-label="Main">
 				{#each navItems as item (item.href)}
 					{#if 'divider' in item}
-						<div class="shell-nav-divider mt-auto" role="separator"></div>
-						{#if availableUpdate}
-							<a
-								href="/maintenance"
-								class="shell-nav-item shell-nav-item-update"
-								title={`Update to v${availableUpdate} is available`}
-							>
-								<Icon name="vertical_align_bottom" size={19} />
-								<span>New update available!</span>
-							</a>
-						{/if}
+						<div class="mt-auto">
+							{#if availableUpdate}
+								<a
+									href="/maintenance"
+									class="shell-nav-item shell-nav-item-update"
+									title={`Update to v${availableUpdate} is available`}
+								>
+									<Icon name="vertical_align_bottom" size={19} />
+									<span>New update available!</span>
+								</a>
+							{/if}
+							<div class="shell-nav-divider" role="separator"></div>
+						</div>
 					{/if}
 					<a
 						href={item.href}
