@@ -276,8 +276,13 @@
 <section class="panel mt-6">
 	<div class="panel-head"><h2>Updates</h2></div>
 	<div class="grid gap-3 p-5">
-		<div class="flex flex-wrap items-center justify-end gap-3">
-			<button class="btn" onclick={checkUpdates} disabled={checking}>
+		<div class="flex flex-wrap items-center gap-3">
+			{#if update && !update.update_available && phase === 'idle' && !updateError}
+				<p class="flex flex-1 select-none items-center gap-1.5 text-[13px] text-ok" role="status">
+					<Icon name="check_circle" size={17} filled /> You are on the latest release ({update.latest}).
+				</p>
+			{/if}
+			<button class="btn ml-auto" onclick={checkUpdates} disabled={checking}>
 				<Icon name={checking ? 'progress_activity' : 'refresh'} size={18} class={checking ? 'animate-spin motion-reduce:animate-none' : ''} />
 				{checking ? 'Checking…' : 'Check for updates'}
 			</button>
@@ -337,8 +342,6 @@
 					</div>
 				{/if}
 			</div>
-		{:else if update && phase === 'idle'}
-			<p class="flex items-center gap-1.5 text-[13px] text-ok" role="status"><Icon name="check_circle" size={17} filled /> You are on the latest release ({update.latest}).</p>
 		{/if}
 	</div>
 </section>
