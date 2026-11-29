@@ -240,6 +240,17 @@ pub fn env_value(key: &str, value: &str) -> AppResult<()> {
     }
 }
 
+/// Shell command run once per new version (passed to `/bin/sh -c`).
+pub fn release_command(value: &str) -> AppResult<()> {
+    if value.len() > 4096 || value.contains('\0') {
+        Err(AppError::validation(
+            "release_command is too long or contains NUL",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// HTTP path for health checks: starts with '/', no whitespace or control characters.
 pub fn http_path(value: &str) -> AppResult<()> {
     let ok = value.starts_with('/')

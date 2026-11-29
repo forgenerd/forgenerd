@@ -40,6 +40,10 @@ pub struct FakeExecutor {
     /// What `list_managed_containers` reports (the reconciler's view of Docker).
     pub containers: Mutex<Vec<ContainerHealth>>,
     pub composes: Mutex<Vec<ComposeSpec>>,
+    /// Release commands run, with the deployment they ran for.
+    pub releases: Mutex<Vec<(String, String)>>,
+    /// Makes `run_release` fail.
+    pub release_fails: AtomicBool,
     pub aliases: Mutex<Vec<(String, String)>>,
     pub backups: Mutex<Vec<BackupSpec>>,
     pub backup_error: Mutex<Option<String>>,
@@ -109,6 +113,26 @@ impl NodeExecutor for FakeExecutor {
             name: container_name(&spec.resource_name, &spec.deployment_id),
             ip: "10.0.0.2".into(),
         })
+    }
+    async fn run_release(
+        &self,
+        spec: &ContainerSpec,
+        command: &str,
+        _: Duration,
+        log_tx: mpsc::Sender<String>,
+    ) -> Result<(), AppError> {
+        self.releases
+            .lock()
+            .unwrap()
+            .push((spec.deployment_id.clone(), command.to_string()));
+        let _ = log_tx.send(format!("fake release {command}")).await;
+        if self.release_fails.load(Ordering::SeqCst) {
+            Err(AppError::Internal(anyhow::anyhow!(
+                "release command exited with code 1"
+            )))
+        } else {
+            Ok(())
+        }
     }
     async fn wait_healthy(&self, _: &HealthTarget, _: Duration) -> Result<(), AppError> {
         if self.unhealthy.load(Ordering::SeqCst) {

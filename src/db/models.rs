@@ -45,7 +45,7 @@ macro_rules! app_columns {
         "id, project_id, node_id, name, resource_name, deploy_type, image_name, git_repo_url, git_branch, \
          build_method, compose_service, container_port, healthcheck_path, active_container_id, \
          active_deployment_id, status, exposed, memory_limit_mb, cpu_limit, health_timeout_secs, \
-         created_at, updated_at"
+         release_command, created_at, updated_at"
     };
 }
 
@@ -80,6 +80,9 @@ pub struct App {
     pub cpu_limit: Option<f64>,
     /// Health check deadline for new deployments; `None` = the default.
     pub health_timeout_secs: Option<i64>,
+    /// Run with `/bin/sh -c` in a one-off container from each new image before it takes
+    /// traffic; a non-zero exit fails the deployment. Image and git apps only.
+    pub release_command: Option<String>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }

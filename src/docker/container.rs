@@ -22,6 +22,86 @@ const STOP_TIMEOUT_SECS: i32 = 10;
 /// Create and start an app container on `forgenerd-internal` (no published ports).
 pub async fn start(docker: &Docker, spec: &ContainerSpec) -> Result<RunningContainer> {
     let name = container_name(&spec.resource_name, &spec.deployment_id);
+    let mut body = create_body(spec);
+    if let Some(host) = body.host_config.as_mut() {
+        host.restart_policy = Some(RestartPolicy {
+            name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
+            maximum_retry_count: None,
+        });
+    }
+    let id = create_and_start(docker, &name, body).await?;
+    let ip = container_ip(docker, &id).await?;
+    Ok(RunningContainer { id, name, ip })
+}
+
+/// Run the release command to completion in a one-off container (see
+/// `NodeExecutor::run_release`). It carries the managed labels of its deployment, so a
+/// crash mid-run leaves an orphan that startup cleanup removes.
+pub async fn run_release(
+    docker: &Docker,
+    spec: &ContainerSpec,
+    command: &str,
+    timeout: Duration,
+    log_tx: tokio::sync::mpsc::Sender<String>,
+) -> Result<()> {
+    use futures_util::StreamExt;
+    let name = format!(
+        "{}-release",
+        container_name(&spec.resource_name, &spec.deployment_id)
+    );
+    let mut body = create_body(spec);
+    // Override the entrypoint so the command runs as given, not as its arguments.
+    body.entrypoint = Some(vec!["/bin/sh".into(), "-c".into()]);
+    body.cmd = Some(vec![command.to_string()]);
+    let id = create_and_start(docker, &name, body).await?;
+
+    let run = async {
+        // Following logs ends when the container exits; a container that already
+        // exited still returns its full output.
+        let options = bollard::query_parameters::LogsOptionsBuilder::new()
+            .follow(true)
+            .stdout(true)
+            .stderr(true)
+            .build();
+        let mut stream = docker.logs(&id, Some(options));
+        while let Some(item) = stream.next().await {
+            let line = match item {
+                Ok(output) => output.to_string(),
+                Err(err) => format!("[log stream error: {err}]"),
+            };
+            for line in line.lines() {
+                let _ = log_tx.send(line.to_string()).await;
+            }
+        }
+        // The log stream can close a moment before Docker records the exit.
+        loop {
+            let state = docker.inspect_container(&id, None).await?.state;
+            let state = state.unwrap_or_default();
+            if !state.running.unwrap_or(false) {
+                return anyhow::Ok(state.exit_code);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
+    let outcome = tokio::time::timeout(timeout, run).await;
+    let _ = remove(docker, &id).await;
+    match outcome {
+        Err(_) => bail!(
+            "release command did not finish within {}s",
+            timeout.as_secs()
+        ),
+        Ok(Err(err)) => Err(err).context("running the release command"),
+        Ok(Ok(Some(0))) => Ok(()),
+        Ok(Ok(code)) => bail!(
+            "release command exited with code {}",
+            code.map_or("unknown".into(), |c| c.to_string())
+        ),
+    }
+}
+
+/// Container config shared by app and release containers: managed labels, env,
+/// volumes, limits and the internal network. No restart policy.
+fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
     let labels = HashMap::from([
         ("forgenerd.managed".to_string(), "true".to_string()),
         ("forgenerd.app_id".to_string(), spec.app_id.clone()),
@@ -40,16 +120,12 @@ pub async fn start(docker: &Docker, spec: &ContainerSpec) -> Result<RunningConta
             ..Default::default()
         })
         .collect();
-    let body = ContainerCreateBody {
+    ContainerCreateBody {
         image: Some(spec.image.clone()),
         env: Some(spec.env.iter().map(|(k, v)| format!("{k}={v}")).collect()),
         labels: Some(labels),
         host_config: Some(HostConfig {
             network_mode: Some(NETWORK.into()),
-            restart_policy: Some(RestartPolicy {
-                name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
-                maximum_retry_count: None,
-            }),
             mounts: Some(mounts),
             memory: spec.memory_limit_mb.map(|mb| i64::from(mb) * 1024 * 1024),
             // Same as the memory limit: no extra swap on top of it.
@@ -58,8 +134,15 @@ pub async fn start(docker: &Docker, spec: &ContainerSpec) -> Result<RunningConta
             ..Default::default()
         }),
         ..Default::default()
-    };
-    let options = CreateContainerOptionsBuilder::new().name(&name).build();
+    }
+}
+
+async fn create_and_start(
+    docker: &Docker,
+    name: &str,
+    body: ContainerCreateBody,
+) -> Result<String> {
+    let options = CreateContainerOptionsBuilder::new().name(name).build();
     let created = docker
         .create_container(Some(options), body)
         .await
@@ -68,12 +151,7 @@ pub async fn start(docker: &Docker, spec: &ContainerSpec) -> Result<RunningConta
         let _ = remove(docker, &created.id).await;
         return Err(err).with_context(|| format!("starting container {name}"));
     }
-    let ip = container_ip(docker, &created.id).await?;
-    Ok(RunningContainer {
-        id: created.id,
-        name,
-        ip,
-    })
+    Ok(created.id)
 }
 
 async fn container_ip(docker: &Docker, id: &str) -> Result<String> {

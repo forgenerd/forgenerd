@@ -232,6 +232,26 @@ async fn execute(
         memory_limit_mb: app.memory_limit_mb.and_then(|mb| u32::try_from(mb).ok()),
         cpu_limit: app.cpu_limit,
     };
+    // Release step (e.g. migrations): new versions only. A rollback or recovery reuses
+    // an image whose release already ran.
+    if let Some(command) = app
+        .release_command
+        .as_deref()
+        .filter(|_| kind == Kind::Build)
+    {
+        log.line(format!("running release command: {command}"))
+            .await;
+        let timeout = app.health_timeout(state.timing.health_timeout);
+        if let Err(err) = executor
+            .run_release(&spec, command, timeout, log.sender())
+            .await
+        {
+            log.line("release command failed; previous version keeps serving".into())
+                .await;
+            return Err(err);
+        }
+        log.line("release command succeeded".into()).await;
+    }
     log.line(format!("starting container for deployment {deployment_id}"))
         .await;
     let candidate = executor.start_container(&spec).await?;

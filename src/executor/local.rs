@@ -164,6 +164,18 @@ impl NodeExecutor for LocalDockerExecutor {
         container::start(&self.docker, spec).await.map_err(internal)
     }
 
+    async fn run_release(
+        &self,
+        spec: &ContainerSpec,
+        command: &str,
+        timeout: Duration,
+        log_tx: mpsc::Sender<String>,
+    ) -> Result<(), AppError> {
+        container::run_release(&self.docker, spec, command, timeout, log_tx)
+            .await
+            .map_err(internal)
+    }
+
     async fn wait_healthy(&self, target: &HealthTarget, timeout: Duration) -> Result<(), AppError> {
         container::wait_healthy(&self.docker, &self.http, target, timeout)
             .await

@@ -17,6 +17,7 @@
 	// Empty means the default (no limit, or the 30 second timeout).
 	const field = (v: number | null) => (v === null ? '' : String(v));
 	let healthTimeout = $state(field(app.health_timeout_secs));
+	let release = $state(app.release_command ?? '');
 	let memory = $state(field(app.memory_limit_mb));
 	let cpus = $state(field(app.cpu_limit));
 	// Number inputs bind numbers, or null when cleared.
@@ -67,6 +68,7 @@
 		port = app.container_port;
 		health = app.healthcheck_path ?? '/';
 		healthTimeout = field(app.health_timeout_secs);
+		release = app.release_command ?? '';
 		memory = field(app.memory_limit_mb);
 		cpus = field(app.cpu_limit);
 		env = initialEnv();
@@ -112,6 +114,7 @@
 		if (app.deploy_type !== 'compose') {
 			if (parsed(memory) !== app.memory_limit_mb) body.memory_limit_mb = parsed(memory);
 			if (parsed(cpus) !== app.cpu_limit) body.cpu_limit = parsed(cpus);
+			if ((release.trim() || null) !== app.release_command) body.release_command = release.trim() || null;
 		}
 		const envPatch = environmentPatch();
 		if (Object.keys(envPatch).length) body.env = envPatch;
@@ -201,6 +204,13 @@
 					<input class="input" type="number" min="5" max="900" bind:value={healthTimeout} placeholder="30" />
 					<span class="mt-1 block text-xs text-muted">How long a new version may take to answer before the deploy is rolled back.</span>
 				</label>
+				{#if app.deploy_type !== 'compose'}
+					<label class="sm:col-span-2">
+						<span class="label">Release command</span>
+						<input class="input mono" bind:value={release} placeholder="npm run migrate" spellcheck="false" autocomplete="off" />
+						<span class="mt-1 block text-xs text-muted">Runs once in a new version's image before it takes traffic. If it fails, the deploy fails and the current version keeps serving.</span>
+					</label>
+				{/if}
 			</div>
 		</section>
 

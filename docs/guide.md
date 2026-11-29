@@ -63,6 +63,14 @@ custom domains, set on their **Domains** tab.
 For push-to-deploy, copy the webhook URL and secret from the app's **Deployments** tab
 into your git host. Pushes to the configured branch trigger a deploy.
 
+To run database migrations or other one-time setup, set a **Release command** on the
+**Config** tab (image and git apps), for example `npm run migrate`. Each new version
+runs it once with `/bin/sh -c` in a throwaway container from its image, with the app's
+environment, volumes and network, before it starts taking traffic. If the command fails
+or runs longer than the health check timeout, the deploy fails and the current version
+keeps serving. Rollbacks and self-healing restarts don't run it again. The image needs
+`/bin/sh`, and its own entrypoint is skipped.
+
 Apps reach each other on the internal network by app name, for example
 `postgres://main-db:5432`.
 

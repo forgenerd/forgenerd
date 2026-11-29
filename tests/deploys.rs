@@ -918,3 +918,88 @@ async fn resource_limits_and_health_timeout_apply_to_new_containers() {
     assert_eq!(res.json()["cpu_limit"], 0.5);
     assert_eq!(res.json()["redeploy_required"], true);
 }
+
+#[tokio::test]
+async fn release_command_gates_new_versions_only() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let app = git_app(&t, &auth).await;
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app}"),
+            json!({"release_command": "bad\u{0}command"}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.text());
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app}"),
+            json!({"release_command": "  npm run migrate  "}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["release_command"], "npm run migrate");
+
+    // Runs before the candidate starts, with the deployment's own container config.
+    let first = deploy(&t, &auth, &app).await;
+    assert_eq!(first["status"], "healthy");
+    let first_id = first["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        t.fake.releases.lock().unwrap().clone(),
+        vec![(first_id.clone(), "npm run migrate".to_string())]
+    );
+    let log = t
+        .get(&format!("/api/v1/deployments/{first_id}/log"), Some(&auth))
+        .await
+        .text();
+    assert!(log.contains("fake release npm run migrate"), "{log}");
+
+    // A failing release fails the deployment before any container starts.
+    t.fake
+        .release_fails
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let started = t.fake.started().len();
+    let failed = deploy(&t, &auth, &app).await;
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(t.fake.started().len(), started, "no candidate started");
+    let detail = t
+        .get(&format!("/api/v1/apps/{app}"), Some(&auth))
+        .await
+        .json();
+    assert_eq!(detail["active_deployment_id"], first_id.as_str());
+    assert_eq!(detail["status"], "running");
+    t.fake
+        .release_fails
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // Rollbacks reuse an image whose release already ran.
+    let second = deploy(&t, &auth, &app).await;
+    let releases = t.fake.releases.lock().unwrap().len();
+    let res = t
+        .post(
+            &format!("/api/v1/deployments/{first_id}/rollback"),
+            json!({}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    let rb_id = res.json()["deployment_id"].as_str().unwrap().to_string();
+    assert_eq!(t.wait_deployment(&rb_id, &auth).await["status"], "healthy");
+    assert_eq!(t.fake.releases.lock().unwrap().len(), releases);
+    assert_ne!(second["id"], rb_id.as_str());
+
+    // Blank clears it; no redeploy needed since it only affects the next version.
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app}"),
+            json!({"release_command": ""}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.json()["release_command"], Value::Null);
+    assert_eq!(res.json()["redeploy_required"], false);
+    deploy(&t, &auth, &app).await;
+    assert_eq!(t.fake.releases.lock().unwrap().len(), releases);
+}
