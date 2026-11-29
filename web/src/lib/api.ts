@@ -337,6 +337,7 @@ export interface UpdateStatus {
 	current: string;
 	latest: string;
 	update_available: boolean;
+	installer_available: boolean;
 	/** GitHub owner/name releases come from (forgenerd/forgenerd unless overridden). */
 	repo: string;
 	release_url: string;

@@ -134,6 +134,26 @@ run() {
 	fi
 }
 
+# GitHub releases can exist briefly before their assets finish uploading. Use a fresh
+# URL for every attempt so a transient CDN 404 cannot poison the next attempt.
+download_release_asset() {
+	local url="$1" output="$2" attempt cachebust
+	if [ "$DRY_RUN" -eq 1 ]; then
+		run curl -fsSL --retry 2 --retry-delay 2 -H 'Cache-Control: no-cache' \
+			-o "$output" "${url}?cachebust=dry-run"
+		return 0
+	fi
+	for ((attempt = 1; attempt <= 12; attempt++)); do
+		cachebust="$(date +%s)-$RANDOM-$attempt"
+		if curl -fsSL --retry 2 --retry-delay 2 -H 'Cache-Control: no-cache' \
+			-o "$output" "${url}?cachebust=$cachebust"; then
+			return 0
+		fi
+		[ "$attempt" -lt 12 ] && sleep 5
+	done
+	return 1
+}
+
 # Pixel art with half blocks: each text row shows two pixel rows. Rows are strings of
 # palette keys ('.' is transparent); PALETTE maps a key to "r;g;b". Fills PIXEL_LINES.
 declare -A PALETTE=()
@@ -394,8 +414,10 @@ else
 	fi
 	asset="forgenerd-$TARGET"
 	detail "downloading $asset from $REPO ($VERSION)"
-	run curl -fsSL --retry 3 -o "$tmp/forgenerd" "$base/$asset"
-	run curl -fsSL --retry 3 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"
+	download_release_asset "$base/$asset" "$tmp/forgenerd" \
+		|| die "could not download $asset from $REPO. Try again when the release assets finish uploading."
+	download_release_asset "$base/SHA256SUMS" "$tmp/SHA256SUMS" \
+		|| die "could not download SHA256SUMS from $REPO. Try again when the release assets finish uploading."
 	if [ "$DRY_RUN" -eq 0 ]; then
 		expected=$(awk -v a="$asset" '$2 == a || $2 == "*"a {print $1}' "$tmp/SHA256SUMS")
 		[ -n "$expected" ] || die "SHA256SUMS has no entry for $asset."
@@ -490,11 +512,23 @@ main() {
 		chown $SERVICE_USER:$SERVICE_USER "\$log" "\$result" 2>/dev/null || true
 		exit "\$2"
 	}
+	download_release_asset() {
+		local url="\$1" output="\$2" attempt cachebust
+		for ((attempt = 1; attempt <= 12; attempt++)); do
+			cachebust="\$(date +%s)-\$RANDOM-\$attempt"
+			if curl -fsSL --retry 2 --retry-delay 2 -H 'Cache-Control: no-cache' \\
+				-o "\$output" "\${url}?cachebust=\$cachebust"; then
+				return 0
+			fi
+			[ "\$attempt" -lt 12 ] && sleep 5
+		done
+		return 1
+	}
 	[[ "\$version" =~ ^v[0-9][A-Za-z0-9.+-]{0,31}\$ ]] || { echo "invalid release version"; finish failed 1; }
 	tmp=\$(mktemp -d /tmp/forgenerd-update.XXXXXX) || finish failed 1
 	trap 'rm -f -- "\$tmp/install.sh"; rmdir -- "\$tmp"' EXIT
 	echo "Downloading the \$version installer from $REPO"
-	curl -fsSL --retry 3 -o "\$tmp/install.sh" "https://github.com/$REPO/releases/download/\$version/install.sh" \\
+	download_release_asset "https://github.com/$REPO/releases/download/\$version/install.sh" "\$tmp/install.sh" \\
 		|| { echo "could not download the installer for \$version"; finish failed 1; }
 	NO_COLOR=1 bash "\$tmp/install.sh" --version "\$version" --repo "$REPO" || finish failed 1
 	finish ok 0

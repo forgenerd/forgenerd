@@ -218,6 +218,8 @@ pub struct UpdateStatus {
     /// Latest release tag, without a leading `v`.
     pub latest: String,
     pub update_available: bool,
+    /// Whether the release has the installer asset needed by the panel updater.
+    pub installer_available: bool,
     /// GitHub `owner/name` releases are checked against.
     pub repo: String,
     pub release_url: String,
@@ -243,9 +245,14 @@ pub async fn check_for_updates() -> AppResult<UpdateStatus> {
     }
 
     #[derive(serde::Deserialize)]
+    struct ReleaseAsset {
+        name: String,
+    }
+    #[derive(serde::Deserialize)]
     struct Release {
         tag_name: String,
         html_url: String,
+        assets: Vec<ReleaseAsset>,
     }
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
@@ -254,9 +261,11 @@ pub async fn check_for_updates() -> AppResult<UpdateStatus> {
         .map_err(|e| AppError::Internal(e.into()))?;
     let response = http
         .get(format!(
-            "https://api.github.com/repos/{repo}/releases/latest"
+            "https://api.github.com/repos/{repo}/releases/latest?cachebust={}",
+            Utc::now().timestamp_millis()
         ))
         .header("Accept", "application/vnd.github+json")
+        .header("Cache-Control", "no-cache")
         .send()
         .await
         .map_err(|e| AppError::Internal(anyhow::anyhow!("checking for updates: {e}")))?;
@@ -275,6 +284,10 @@ pub async fn check_for_updates() -> AppResult<UpdateStatus> {
     Ok(UpdateStatus {
         current: VERSION,
         update_available: is_newer(&latest, VERSION),
+        installer_available: release
+            .assets
+            .iter()
+            .any(|asset| asset.name == "install.sh"),
         latest,
         repo,
         release_url: release.html_url,

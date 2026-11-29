@@ -202,6 +202,7 @@
 
 	onMount(async () => {
 		loadDisk();
+		void checkUpdates();
 		// Pick up an update that is still running (e.g. after a reload).
 		get<UpdateProgress>('/maintenance/updates/progress')
 			.then((progress) => {
@@ -276,7 +277,7 @@
 	<div class="panel-head"><h2>Updates</h2></div>
 	<div class="grid gap-3 p-5">
 		<div class="flex flex-wrap items-center gap-3">
-			<p class="flex-1 text-[13px]">
+			<p class="flex-1 select-none text-[13px]">
 				{#if update}Running <code>forgenerd v{update.current}</code>{:else}Compare this server's forgenerd version with the latest release.{/if}
 			</p>
 			<button class="btn" onclick={checkUpdates} disabled={checking}>
@@ -315,13 +316,15 @@
 						Version {update.latest} is available.
 						{#if update.release_url}<a class="link inline-flex items-center gap-1" href={update.release_url} target="_blank" rel="noopener noreferrer">Release notes <Icon name="open_in_new" size={15} /></a>{/if}
 					</p>
-					{#if update.self_update}
+					{#if update.self_update && update.installer_available}
 						<button class="btn btn-primary" onclick={() => (updateConfirmOpen = true)} disabled={requesting}>
 							<Icon name="vertical_align_bottom" size={18} /> Update to {update.latest}
 						</button>
+					{:else if update.self_update}
+						<span class="text-muted">Release assets are still being published. Check again shortly.</span>
 					{/if}
 				</div>
-				{#if update.self_update}
+				{#if update.self_update && update.installer_available}
 					<details class="mt-2 text-muted">
 						<summary class="cursor-pointer">Or run the installer on the server yourself</summary>
 						<div class="mt-2 flex items-center gap-1">
@@ -329,7 +332,7 @@
 							<Copy value={upgradeCommand} label="Copy upgrade command" />
 						</div>
 					</details>
-				{:else}
+				{:else if !update.self_update}
 					<p class="mt-2 text-muted">Upgrade on the server by re-running the installer. Apps keep running; data and secrets are kept. After this upgrade you can update from this page.</p>
 					<div class="mt-2 flex items-center gap-1">
 						<code class="input flex items-center overflow-x-auto bg-surface whitespace-nowrap">{upgradeCommand}</code>
