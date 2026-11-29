@@ -11,6 +11,7 @@ use crate::auth::crypto::{Cipher, aad};
 pub const KINDS: [&str; 4] = ["discord", "slack", "telegram", "generic"];
 pub const STATUS_CHANGED: &str = "app.status_changed";
 pub const BACKUP_FAILED: &str = "backup.failed";
+pub const JOB_FAILED: &str = "job.failed";
 /// Sent from the panel to check a target's setup.
 pub const TEST: &str = "test";
 
@@ -19,7 +20,7 @@ const TELEGRAM_DETAIL_CHARS: usize = 3500;
 
 #[derive(Debug, Clone)]
 pub struct Event {
-    /// `app.status_changed`, `backup.failed` or `test`.
+    /// `app.status_changed`, `backup.failed`, `job.failed` or `test`.
     pub kind: &'static str,
     pub app_id: String,
     pub app_name: String,
@@ -34,6 +35,10 @@ impl Event {
             BACKUP_FAILED => format!(
                 "forgenerd: backup of app `{}` failed: {}",
                 self.app_name, self.detail
+            ),
+            JOB_FAILED => format!(
+                "forgenerd: scheduled job `{}` of app `{}` failed: {}",
+                self.from, self.app_name, self.detail
             ),
             TEST => "forgenerd: test notification; this target is set up correctly".into(),
             _ => format!(
@@ -65,6 +70,10 @@ impl Event {
             }
             BACKUP_FAILED => format!(
                 "🔴 Backup of <b>{app}</b> failed\n{detail}\n<i>{} · forgenerd</i>",
+                html_escape(&self.from)
+            ),
+            JOB_FAILED => format!(
+                "🔴 Scheduled job of <b>{app}</b> failed\n{detail}\n<i>{} · forgenerd</i>",
                 html_escape(&self.from)
             ),
             _ => format!(

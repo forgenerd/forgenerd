@@ -8,6 +8,7 @@ pub mod deploy;
 pub mod docker;
 pub mod error;
 pub mod executor;
+pub mod jobs;
 pub mod maintenance;
 pub mod notify;
 pub mod panel_backup;

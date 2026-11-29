@@ -14,6 +14,7 @@
 	import Services from '#lib/components/app/Services.svelte';
 	import Domains from '#lib/components/app/Domains.svelte';
 	import Config from '#lib/components/app/Config.svelte';
+	import Jobs from '#lib/components/app/Jobs.svelte';
 	import Usage from '#lib/components/app/Usage.svelte';
 	import AppDetailSkeleton from '#lib/components/AppDetailSkeleton.svelte';
 
@@ -24,6 +25,7 @@
 		...(app?.deploy_type === 'compose' ? [{ id: 'services', label: 'Services' }] : []),
 		{ id: 'domains', label: 'Domains' },
 		{ id: 'config', label: 'Config' },
+		...(app && app.deploy_type !== 'compose' ? [{ id: 'jobs', label: 'Jobs' }] : []),
 		{ id: 'logs', label: 'Logs' }
 	]);
 	const tab = $derived(tabs.find((t) => t.id === page.url.searchParams.get('tab'))?.id ?? 'deployments');
@@ -272,6 +274,8 @@
 			{#key configKey}
 					<Config {app} onsaved={async () => { await load(); configKey++; }} />
 			{/key}
+		{:else if tab === 'jobs' && app.deploy_type !== 'compose'}
+			<Jobs {app} />
 		{:else if tab === 'logs'}
 			{#if deployed && app.active_container_id}
 				<!-- A redeploy swaps the container: follow the new one. -->

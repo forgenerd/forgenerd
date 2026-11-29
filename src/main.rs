@@ -240,6 +240,13 @@ async fn run_server() -> Result<()> {
             "marked deployments interrupted by a restart as failed"
         );
     }
+    let interrupted = forgenerd::jobs::fail_interrupted(&pool).await?;
+    if interrupted > 0 {
+        tracing::warn!(
+            count = interrupted,
+            "marked job runs interrupted by a restart as failed"
+        );
+    }
 
     // Local node: Docker network + Caddy container. If Docker is unavailable the panel
     // still starts, with the node marked offline.
@@ -282,6 +289,7 @@ async fn run_server() -> Result<()> {
     forgenerd::blueprints::spawn_refresher(state.clone());
     reconciler::spawn(state.clone());
     forgenerd::backup::spawn_scheduler(state.clone());
+    forgenerd::jobs::spawn_scheduler(state.clone());
     forgenerd::maintenance::spawn_scheduler(state.clone());
 
     // Caddy reaches the panel on the host's forgenerd-internal gateway address; requests

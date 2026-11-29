@@ -166,14 +166,14 @@ impl NodeExecutor for LocalDockerExecutor {
         container::start(&self.docker, spec).await.map_err(internal)
     }
 
-    async fn run_release(
+    async fn run_command(
         &self,
         spec: &ContainerSpec,
         command: &str,
         timeout: Duration,
         log_tx: mpsc::Sender<String>,
     ) -> Result<(), AppError> {
-        container::run_release(&self.docker, spec, command, timeout, log_tx)
+        container::run_command(&self.docker, spec, command, timeout, log_tx)
             .await
             .map_err(internal)
     }

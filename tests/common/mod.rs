@@ -42,7 +42,9 @@ pub struct FakeExecutor {
     pub composes: Mutex<Vec<ComposeSpec>>,
     /// Release commands run, with the deployment they ran for.
     pub releases: Mutex<Vec<(String, String)>>,
-    /// Makes `run_release` fail.
+    /// The container spec of each command run.
+    pub command_specs: Mutex<Vec<ContainerSpec>>,
+    /// Makes `run_command` fail.
     pub release_fails: AtomicBool,
     pub aliases: Mutex<Vec<(String, String)>>,
     pub backups: Mutex<Vec<BackupSpec>>,
@@ -114,7 +116,7 @@ impl NodeExecutor for FakeExecutor {
             ip: "10.0.0.2".into(),
         })
     }
-    async fn run_release(
+    async fn run_command(
         &self,
         spec: &ContainerSpec,
         command: &str,
@@ -125,6 +127,7 @@ impl NodeExecutor for FakeExecutor {
             .lock()
             .unwrap()
             .push((spec.deployment_id.clone(), command.to_string()));
+        self.command_specs.lock().unwrap().push(spec.clone());
         let _ = log_tx.send(format!("fake release {command}")).await;
         if self.release_fails.load(Ordering::SeqCst) {
             Err(AppError::Internal(anyhow::anyhow!(

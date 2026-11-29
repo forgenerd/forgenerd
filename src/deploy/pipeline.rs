@@ -209,29 +209,7 @@ async fn execute(
         }
     };
 
-    let spec = ContainerSpec {
-        app_id: app.id.clone(),
-        resource_name: app.resource_name.clone(),
-        deployment_id: deployment_id.to_string(),
-        image: image_ref,
-        env: decrypt_env(state, app_id).await?,
-        container_port: u16::try_from(app.container_port)
-            .map_err(|_| AppError::validation("invalid container_port"))?,
-        volumes: sqlx::query_as::<_, Volume>(
-            "SELECT id, name, mount_path FROM volumes WHERE app_id = ?",
-        )
-        .bind(app_id)
-        .fetch_all(&state.db)
-        .await?
-        .into_iter()
-        .map(|v| VolumeMount {
-            volume_name: v.name,
-            mount_path: v.mount_path,
-        })
-        .collect(),
-        memory_limit_mb: app.memory_limit_mb.and_then(|mb| u32::try_from(mb).ok()),
-        cpu_limit: app.cpu_limit,
-    };
+    let spec = container_spec(state, &app, deployment_id, image_ref).await?;
     // Release step (e.g. migrations): new versions only. A rollback or recovery reuses
     // an image whose release already ran.
     if let Some(command) = app
@@ -243,7 +221,7 @@ async fn execute(
             .await;
         let timeout = app.health_timeout(state.timing.health_timeout);
         if let Err(err) = executor
-            .run_release(&spec, command, timeout, log.sender())
+            .run_command(&spec, command, timeout, log.sender())
             .await
         {
             log.line("release command failed; previous version keeps serving".into())
@@ -477,6 +455,39 @@ async fn remove_logged(executor: &dyn crate::executor::NodeExecutor, id: &str, l
         log.line(format!("warning: could not remove container {id}: {err}"))
             .await;
     }
+}
+
+/// The container an app runs as: its image plus current env, volumes and limits.
+/// `deployment_id` labels and names the container.
+pub async fn container_spec(
+    state: &AppState,
+    app: &App,
+    deployment_id: &str,
+    image: String,
+) -> AppResult<ContainerSpec> {
+    Ok(ContainerSpec {
+        app_id: app.id.clone(),
+        resource_name: app.resource_name.clone(),
+        deployment_id: deployment_id.to_string(),
+        image,
+        env: decrypt_env(state, &app.id).await?,
+        container_port: u16::try_from(app.container_port)
+            .map_err(|_| AppError::validation("invalid container_port"))?,
+        volumes: sqlx::query_as::<_, Volume>(
+            "SELECT id, name, mount_path FROM volumes WHERE app_id = ?",
+        )
+        .bind(&app.id)
+        .fetch_all(&state.db)
+        .await?
+        .into_iter()
+        .map(|v| VolumeMount {
+            volume_name: v.name,
+            mount_path: v.mount_path,
+        })
+        .collect(),
+        memory_limit_mb: app.memory_limit_mb.and_then(|mb| u32::try_from(mb).ok()),
+        cpu_limit: app.cpu_limit,
+    })
 }
 
 pub async fn decrypt_env(state: &AppState, app_id: &str) -> AppResult<BTreeMap<String, String>> {

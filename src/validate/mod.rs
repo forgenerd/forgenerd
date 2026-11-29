@@ -240,12 +240,12 @@ pub fn env_value(key: &str, value: &str) -> AppResult<()> {
     }
 }
 
-/// Shell command run once per new version (passed to `/bin/sh -c`).
-pub fn release_command(value: &str) -> AppResult<()> {
+/// Shell command passed to `/bin/sh -c` (release commands, scheduled jobs).
+pub fn shell_command(field: &str, value: &str) -> AppResult<()> {
     if value.len() > 4096 || value.contains('\0') {
-        Err(AppError::validation(
-            "release_command is too long or contains NUL",
-        ))
+        Err(AppError::validation(format!(
+            "{field} is too long or contains NUL"
+        )))
     } else {
         Ok(())
     }

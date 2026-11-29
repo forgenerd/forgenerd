@@ -380,7 +380,8 @@ pub trait NodeExecutor: Send + Sync {
     /// Run `command` with `/bin/sh -c` in a one-off container built from `spec` (same
     /// image, env, volumes and network, no restarts), streaming its output to `log_tx`.
     /// Fails on a non-zero exit or after `timeout`; the container is always removed.
-    async fn run_release(
+    /// Used for release commands and scheduled jobs.
+    async fn run_command(
         &self,
         spec: &ContainerSpec,
         command: &str,

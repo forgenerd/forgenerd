@@ -820,7 +820,7 @@ async fn update(
             .map(str::to_string)
     });
     if let Some(Some(command)) = &release_command {
-        validate::release_command(command)?;
+        validate::shell_command("release_command", command)?;
     }
     if let Some(env) = &req.env {
         for (key, value) in env {

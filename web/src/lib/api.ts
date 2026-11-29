@@ -235,6 +235,26 @@ export interface BackupRun {
 	finished_at: string | null;
 }
 
+export interface JobRun {
+	id: string;
+	status: 'running' | 'succeeded' | 'failed';
+	trigger: 'schedule' | 'manual';
+	output: string | null;
+	error: string | null;
+	started_at: string;
+	finished_at: string | null;
+}
+
+export interface Job {
+	id: string;
+	app_id: string;
+	command: string;
+	cron_expr: string;
+	enabled: boolean;
+	next_run_at: string | null;
+	last_run: JobRun | null;
+}
+
 export interface ContainerStats {
 	id: string;
 	name: string;
