@@ -276,10 +276,7 @@
 <section class="panel mt-6">
 	<div class="panel-head"><h2>Updates</h2></div>
 	<div class="grid gap-3 p-5">
-		<div class="flex flex-wrap items-center gap-3">
-			<p class="flex-1 select-none text-[13px]">
-				{#if update}Running <code>forgenerd v{update.current}</code>{:else}Compare this server's forgenerd version with the latest release.{/if}
-			</p>
+		<div class="flex flex-wrap items-center justify-end gap-3">
 			<button class="btn" onclick={checkUpdates} disabled={checking}>
 				<Icon name={checking ? 'progress_activity' : 'refresh'} size={18} class={checking ? 'animate-spin motion-reduce:animate-none' : ''} />
 				{checking ? 'Checking…' : 'Check for updates'}
