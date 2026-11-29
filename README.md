@@ -67,8 +67,10 @@ Then follow the guide:
 
 ## Star History
 
-<p align="center">
-  <a href="https://star-history.com/#forgenerd/forgenerd&Date">
-    <img src="https://api.star-history.com/svg?repos=forgenerd/forgenerd&type=Date" alt="Star History Chart" width="100%" />
-  </a>
-</p>
+<a href="https://www.star-history.com/?repos=forgenerd%2Fforgenerd&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=forgenerd/forgenerd&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=forgenerd/forgenerd&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=forgenerd/forgenerd&type=date&legend=top-left" />
+ </picture>
+</a>
