@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Icon from '#lib/components/Icon.svelte';
 	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import { get, post, patch, del, errorMessage, type ApiToken, type Registry, type Settings } from '#lib/api.ts';
 	import { ago } from '#lib/format.ts';
 	import { notify } from '#lib/toast.svelte.ts';
@@ -8,6 +9,14 @@
 	import Copy from '#lib/components/Copy.svelte';
 	import Confirm from '#lib/components/Confirm.svelte';
 	import Skeleton from '#lib/components/Skeleton.svelte';
+
+	const tabs = [
+		{ id: 'domain', label: 'Domain' },
+		{ id: 'password', label: 'Password' },
+		{ id: 'registries', label: 'Registries' },
+		{ id: 'tokens', label: 'API tokens' }
+	];
+	const tab = $derived(tabs.find((t) => t.id === page.url.searchParams.get('tab'))?.id ?? 'domain');
 
 	let settings = $state<Settings>({ root_domain: null, panel_domain: null, acme_email: null });
 	let root = $state('');
@@ -160,6 +169,21 @@
 {:else if loadError}
 	<p class="mt-6 rounded-md bg-bad-soft px-3 py-2 text-[13px] text-bad" role="alert">Could not load settings: {loadError}</p>
 {:else}
+<nav class="mt-6 flex overflow-x-auto overflow-y-hidden border-b border-line" aria-label="Settings sections">
+	{#each tabs as t (t.id)}
+		<a
+			href="?tab={t.id}"
+			aria-current={tab === t.id ? 'page' : undefined}
+			data-sveltekit-replacestate
+			class="relative px-3.5 py-2.5 text-[13.5px] font-medium whitespace-nowrap hover:bg-hover {tab === t.id
+				? 'text-accent-text'
+				: 'text-muted hover:text-text'}"
+			>{t.label}{#if tab === t.id}<span class="absolute inset-x-2 bottom-0 h-[2px] rounded-t-[2px] bg-accent-text"></span>{/if}</a
+		>
+	{/each}
+</nav>
+
+{#if tab === 'domain'}
 <form class="panel mt-6" onsubmit={save}>
 	<div class="panel-head"><h2>Domain</h2></div>
 	<div class="grid gap-4 p-5">
@@ -178,7 +202,7 @@
 	</div>
 	<div class="flex justify-end border-t border-line px-5 py-3"><button class="btn btn-primary" disabled={busy}>{#if busy}<Icon name="progress_activity" size={18} class="animate-spin motion-reduce:animate-none" />{/if}{busy ? 'Saving…' : 'Save'}</button></div>
 </form>
-
+{:else if tab === 'password'}
 <form class="panel mt-6" onsubmit={changePassword}>
 	<div class="panel-head"><h2>Password</h2></div>
 	<div class="grid gap-4 p-5 sm:grid-cols-3">
@@ -203,7 +227,7 @@
 		<button class="btn btn-primary" disabled={passwordBusy}>{#if passwordBusy}<Icon name="progress_activity" size={18} class="animate-spin motion-reduce:animate-none" />{/if}{passwordBusy ? 'Changing…' : 'Change password'}</button>
 	</div>
 </form>
-
+{:else if tab === 'registries'}
 <section class="panel mt-6">
 	<div class="panel-head"><h2>Container registries</h2></div>
 	<p class="border-b border-line px-5 py-3 text-[13px] text-muted">
@@ -235,7 +259,7 @@
 		{#if registryError}<p role="alert" class="text-[13px] text-bad sm:col-span-4">{registryError}</p>{/if}
 	</form>
 </section>
-
+{:else if tab === 'tokens'}
 <section class="panel mt-6">
 	<div class="panel-head"><h2>API tokens</h2></div>
 	{#if created}
@@ -262,6 +286,7 @@
 		<button class="btn"><Icon name="add" size={18} /> Create token</button>
 	</form>
 </section>
+{/if}
 {/if}
 
 <Confirm bind:open={registryConfirmOpen} title="Remove registry login?" confirmLabel="Remove" danger onconfirm={removeRegistry}>
