@@ -34,10 +34,10 @@ pub async fn start(docker: &Docker, spec: &ContainerSpec) -> Result<RunningConta
     Ok(RunningContainer { id, name, ip })
 }
 
-/// Run the release command to completion in a one-off container (see
-/// `NodeExecutor::run_release`). It carries the managed labels of its deployment, so a
-/// crash mid-run leaves an orphan that startup cleanup removes.
-pub async fn run_release(
+/// Run a command to completion in a one-off container (see `NodeExecutor::run_command`).
+/// It carries the managed labels of `spec.deployment_id`, which never names an active
+/// deployment, so a crash mid-run leaves an orphan that startup cleanup removes.
+pub async fn run_command(
     docker: &Docker,
     spec: &ContainerSpec,
     command: &str,
@@ -46,7 +46,7 @@ pub async fn run_release(
 ) -> Result<()> {
     use futures_util::StreamExt;
     let name = format!(
-        "{}-release",
+        "{}-run",
         container_name(&spec.resource_name, &spec.deployment_id)
     );
     let mut body = create_body(spec);
@@ -86,14 +86,11 @@ pub async fn run_release(
     let outcome = tokio::time::timeout(timeout, run).await;
     let _ = remove(docker, &id).await;
     match outcome {
-        Err(_) => bail!(
-            "release command did not finish within {}s",
-            timeout.as_secs()
-        ),
-        Ok(Err(err)) => Err(err).context("running the release command"),
+        Err(_) => bail!("command did not finish within {}s", timeout.as_secs()),
+        Ok(Err(err)) => Err(err).context("running the command"),
         Ok(Ok(Some(0))) => Ok(()),
         Ok(Ok(code)) => bail!(
-            "release command exited with code {}",
+            "command exited with code {}",
             code.map_or("unknown".into(), |c| c.to_string())
         ),
     }

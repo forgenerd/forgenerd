@@ -25,7 +25,7 @@ impl NodeExecutor for RemoteAgentExecutor {
     async fn start_container(&self, _: &ContainerSpec) -> Result<RunningContainer, AppError> {
         Err(AppError::NotImplemented)
     }
-    async fn run_release(
+    async fn run_command(
         &self,
         _: &ContainerSpec,
         _: &str,

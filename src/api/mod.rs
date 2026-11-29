@@ -3,6 +3,7 @@ mod auth;
 mod backups;
 mod blueprints;
 mod deployments;
+mod jobs;
 mod maintenance;
 mod nodes;
 mod notifications;
@@ -99,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/registries", registries::routes())
         .nest("/s3-targets", backups::s3_routes())
         .nest("/backups", backups::backup_routes())
+        .nest("/jobs", jobs::routes())
         .fallback(|| async { AppError::NotFound });
 
     Router::new()

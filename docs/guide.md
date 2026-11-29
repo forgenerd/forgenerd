@@ -71,6 +71,19 @@ or runs longer than the health check timeout, the deploy fails and the current v
 keeps serving. Rollbacks and self-healing restarts don't run it again. The image needs
 `/bin/sh`, and its own entrypoint is skipped.
 
+### Scheduled jobs
+
+To run a command on a schedule, for example `npm run cleanup` every night, add it on the
+app's **Jobs** tab (image and git apps). Each run works like a release command: a
+throwaway container from the app's current image runs it with `/bin/sh -c`, with the
+app's environment, volumes, network and resource limits. Schedules are 5-field cron in
+UTC, and **Run now** starts a run immediately.
+
+A job doesn't start while its previous run is still going, and a run stops after one
+hour. Jobs don't run until the app is deployed, or while it's stopped. Each run keeps the
+last 100 lines of output and the newest 50 runs are kept per job. Failed runs send a
+`job.failed` notification.
+
 Apps reach each other on the internal network by app name, for example
 `postgres://main-db:5432`.
 
