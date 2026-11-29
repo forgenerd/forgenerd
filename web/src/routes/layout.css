@@ -506,6 +506,13 @@
 		background: var(--hover);
 		color: var(--chrome-text);
 	}
+	.shell-nav-item-update {
+		color: var(--warn);
+	}
+	.shell-nav-item-update:hover {
+		background: var(--warn-soft);
+		color: var(--warn);
+	}
 	.shell-nav-item-active {
 		background: var(--indicator);
 		color: var(--on-indicator);

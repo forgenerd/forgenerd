@@ -5,7 +5,7 @@
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { LayoutProps } from './$types';
-	import { get, post, ApiError, errorMessage, type Node, type User } from '#lib/api.ts';
+	import { get, post, ApiError, errorMessage, type Node, type UpdateStatus, type User } from '#lib/api.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { toasts } from '#lib/toast.svelte.ts';
 	import AuthScreen from '#lib/components/AuthScreen.svelte';
@@ -16,6 +16,7 @@
 	let view = $state<'loading' | 'setup' | 'login' | 'app' | 'error'>('loading');
 	let loadError = $state('');
 	let version = $state('');
+	let availableUpdate = $state<string | null>(null);
 	let navOpen = $state(false);
 	let navigating = $state(false);
 
@@ -29,6 +30,7 @@
 	async function showAuth(next: 'setup' | 'login') {
 		session.user = null;
 		session.node = null;
+		availableUpdate = null;
 		view = next;
 		if (page.url.pathname !== '/') await goto('/', { replaceState: true });
 	}
@@ -45,6 +47,16 @@
 		'match' in item ? item.match(page.url.pathname) : page.url.pathname.startsWith(item.href);
 	const current = $derived(navItems.find(active));
 
+	async function checkForUpdates() {
+		try {
+			const status = await get<UpdateStatus>('/maintenance/updates');
+			availableUpdate = status.update_available ? status.latest : null;
+		} catch {
+			// Update checks are advisory and must not affect login or navigation.
+			availableUpdate = null;
+		}
+	}
+
 	async function load() {
 		try {
 			const status = await get<{ setup_required: boolean; version: string }>('/auth/status');
@@ -57,6 +69,7 @@
 			const nodes = await get<Node[]>('/nodes');
 			session.node = nodes[0] ?? null;
 			view = 'app';
+			void checkForUpdates();
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 401) await showAuth('login');
 			else {
@@ -105,7 +118,19 @@
 			</a>
 			<nav class="shell-nav" aria-label="Main">
 				{#each navItems as item (item.href)}
-					{#if 'divider' in item}<div class="shell-nav-divider mt-auto" role="separator"></div>{/if}
+					{#if 'divider' in item}
+						<div class="shell-nav-divider mt-auto" role="separator"></div>
+						{#if availableUpdate}
+							<a
+								href="/maintenance"
+								class="shell-nav-item shell-nav-item-update"
+								title={`Update to v${availableUpdate} is available`}
+							>
+								<Icon name="vertical_align_bottom" size={19} />
+								<span>New update available!</span>
+							</a>
+						{/if}
+					{/if}
 					<a
 						href={item.href}
 						aria-current={active(item) ? 'page' : undefined}
