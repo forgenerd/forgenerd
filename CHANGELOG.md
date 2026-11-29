@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/forgenerd/forgenerd/compare/v0.8.0...v0.9.0) (2026-11-29)
+
+
+### Features
+
+* add tab navigation to settings ([b84ddaf](https://github.com/forgenerd/forgenerd/commit/b84ddafa75929eaea18591751edf8e0e9fdf56c3))
+
 ## [0.8.0](https://github.com/forgenerd/forgenerd/compare/v0.7.0...v0.8.0) (2026-11-29)
 
 
