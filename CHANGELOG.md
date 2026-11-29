@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.2](https://github.com/forgenerd/forgenerd/compare/v0.10.1...v0.10.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* remove redundant running version label ([#18](https://github.com/forgenerd/forgenerd/issues/18)) ([30f10ce](https://github.com/forgenerd/forgenerd/commit/30f10ce5c71ec9d2eda963979c2a23c4c421d6dc))
+
 ## [0.10.1](https://github.com/forgenerd/forgenerd/compare/v0.10.0...v0.10.1) (2026-11-29)
 
 
