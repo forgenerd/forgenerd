@@ -1,17 +1,5 @@
 name: Release
 
-# Releases are cut by merging a pull request:
-#
-# 1. On every push to main, release-please keeps a "chore: release X.Y.Z" pull request
-#    open. It bumps Cargo.toml and Cargo.lock and writes CHANGELOG.md from the
-#    conventional commit messages (fix: patch, feat: minor, feat!: major).
-# 2. Merging that pull request makes release-please create the vX.Y.Z tag and the
-#    GitHub release, and the jobs below build static musl binaries and attach them
-#    with SHA256SUMS (the format scripts/install.sh verifies) and the installer.
-#
-# Run it by hand with a tag to rebuild and re-upload the binaries of an existing release.
-# (Tags created by GITHUB_TOKEN do not start other workflows, so building happens here,
-# in the same run, rather than in a separate on-tag workflow.)
 on:
   push:
     branches: [main]
@@ -45,7 +33,7 @@ jobs:
   target:
     name: Pick the release to build
     needs: release-please
-    # Runs after release-please, or on its own for a manual rebuild.
+
     if: always() && (needs.release-please.outputs.created == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     outputs:
@@ -72,8 +60,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.target.outputs.tag }}
-      # The binary reports (and the update check compares) the Cargo.toml version, so a
-      # tag that disagrees would publish a release that calls itself something else.
       - name: Check the tag matches Cargo.toml
         env:
           TAG: ${{ needs.target.outputs.tag }}
@@ -124,8 +110,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
-      # Zig is the C compiler/linker for the bundled SQLite and aws-lc (rustls) sources,
-      # which makes both musl targets static without musl-gcc or a cross sysroot.
       - name: Install cargo-zigbuild
         run: pip install cargo-zigbuild
       - name: Build static binary
