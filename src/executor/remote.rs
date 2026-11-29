@@ -25,6 +25,15 @@ impl NodeExecutor for RemoteAgentExecutor {
     async fn start_container(&self, _: &ContainerSpec) -> Result<RunningContainer, AppError> {
         Err(AppError::NotImplemented)
     }
+    async fn run_release(
+        &self,
+        _: &ContainerSpec,
+        _: &str,
+        _: Duration,
+        _: mpsc::Sender<String>,
+    ) -> Result<(), AppError> {
+        Err(AppError::NotImplemented)
+    }
     async fn wait_healthy(&self, _: &HealthTarget, _: Duration) -> Result<(), AppError> {
         Err(AppError::NotImplemented)
     }

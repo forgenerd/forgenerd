@@ -107,6 +107,10 @@ async fn compose_apps_are_validated_on_create_and_update() {
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
+        patch(json!({"release_command": "migrate"})).await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
         patch(json!({"compose_service": null})).await,
         StatusCode::OK
     );

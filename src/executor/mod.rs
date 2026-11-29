@@ -339,6 +339,17 @@ pub trait NodeExecutor: Send + Sync {
     /// Start a candidate container on `forgenerd-internal` (no published host ports).
     async fn start_container(&self, spec: &ContainerSpec) -> Result<RunningContainer, AppError>;
 
+    /// Run `command` with `/bin/sh -c` in a one-off container built from `spec` (same
+    /// image, env, volumes and network, no restarts), streaming its output to `log_tx`.
+    /// Fails on a non-zero exit or after `timeout`; the container is always removed.
+    async fn run_release(
+        &self,
+        spec: &ContainerSpec,
+        command: &str,
+        timeout: Duration,
+        log_tx: mpsc::Sender<String>,
+    ) -> Result<(), AppError>;
+
     /// Poll the HTTP healthcheck until healthy or `timeout`.
     async fn wait_healthy(&self, target: &HealthTarget, timeout: Duration) -> Result<(), AppError>;
 

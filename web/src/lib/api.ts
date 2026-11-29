@@ -95,6 +95,8 @@ export interface App {
 	cpu_limit: number | null;
 	/** Health check deadline for new deployments; null = 30 seconds. */
 	health_timeout_secs: number | null;
+	/** Run with /bin/sh -c before each new version takes traffic. Image and git apps only. */
+	release_command: string | null;
 	created_at: string;
 	updated_at: string;
 }

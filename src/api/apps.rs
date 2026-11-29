@@ -687,6 +687,10 @@ struct UpdateApp {
     /// `null` restores the default.
     #[serde(default, deserialize_with = "present")]
     health_timeout_secs: Option<Option<i64>>,
+    /// Run before each new version takes traffic; `null` or blank removes it. Image and
+    /// git apps only.
+    #[serde(default, deserialize_with = "present")]
+    release_command: Option<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -803,6 +807,21 @@ async fn update(
     if let Some(Some(secs)) = req.health_timeout_secs {
         validate::health_timeout_secs(secs)?;
     }
+    if req.release_command.is_some() && is_compose {
+        return Err(AppError::validation(
+            "compose apps run setup steps from their compose file",
+        ));
+    }
+    let release_command = req.release_command.as_ref().map(|command| {
+        command
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_string)
+    });
+    if let Some(Some(command)) = &release_command {
+        validate::release_command(command)?;
+    }
     if let Some(env) = &req.env {
         for (key, value) in env {
             validate::env_key(key)?;
@@ -862,6 +881,13 @@ async fn update(
     if let Some(secs) = req.health_timeout_secs {
         sqlx::query("UPDATE apps SET health_timeout_secs = ? WHERE id = ?")
             .bind(secs)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(command) = &release_command {
+        sqlx::query("UPDATE apps SET release_command = ? WHERE id = ?")
+            .bind(command)
             .bind(&id)
             .execute(&mut *tx)
             .await?;
