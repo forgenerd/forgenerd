@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/forgenerd/forgenerd/compare/v0.7.0...v0.8.0) (2026-11-29)
+
+
+### Features
+
+* pull images from private registries ([#11](https://github.com/forgenerd/forgenerd/issues/11)) ([43cc62e](https://github.com/forgenerd/forgenerd/commit/43cc62ef4e2f15a7df0388a0cb43284a2f650d05))
+
 ## [0.7.0](https://github.com/forgenerd/forgenerd/compare/v0.6.1...v0.7.0) (2026-11-29)
 
 
