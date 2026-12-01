@@ -1,5 +1,5 @@
 //! Disk cleanup of old app images (after each deploy, on a schedule, or on demand), the
-//! release update check, and updates requested from the panel.
+//! low disk space check, the release update check, and updates requested from the panel.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -167,6 +167,7 @@ fn due(expr: &Option<String>, minute: &chrono::DateTime<Utc>) -> bool {
 /// their schedules match.
 pub fn spawn_scheduler(state: AppState) {
     tokio::spawn(async move {
+        tokio::spawn(check_disk(state.clone()));
         loop {
             let wait = 60 - u64::from(Utc::now().second());
             tokio::time::sleep(Duration::from_secs(wait)).await;
@@ -188,6 +189,7 @@ pub fn spawn_scheduler(state: AppState) {
                 Ok(_) => {}
                 Err(err) => tracing::warn!(error = %err, "loading cleanup schedule failed"),
             }
+            tokio::spawn(check_disk(state.clone()));
             match crate::panel_backup::schedule(&state).await {
                 Ok(expr) if due(&expr, &minute) => {
                     let state = state.clone();
@@ -206,6 +208,127 @@ pub fn spawn_scheduler(state: AppState) {
             }
         }
     });
+}
+
+/// A server-wide problem shown as a banner on every panel page until it is resolved.
+#[derive(Debug, Clone, Serialize)]
+pub struct Issue {
+    pub kind: &'static str,
+    pub message: String,
+    /// Panel page where the admin can act on it.
+    pub link: &'static str,
+}
+
+/// Current issues, kept in memory: each check re-evaluates its own issue, so after a
+/// restart they reappear within a minute.
+#[derive(Default)]
+pub struct Issues(std::sync::Mutex<Vec<Issue>>);
+
+impl Issues {
+    pub fn list(&self) -> Vec<Issue> {
+        self.lock().clone()
+    }
+
+    fn get(&self, kind: &str) -> Option<Issue> {
+        self.lock().iter().find(|i| i.kind == kind).cloned()
+    }
+
+    /// Replace the issue of `issue.kind`, or clear it with `None`.
+    fn set(&self, kind: &'static str, issue: Option<Issue>) {
+        let mut issues = self.lock();
+        issues.retain(|i| i.kind != kind);
+        issues.extend(issue);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Issue>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Free space is low below this share of the filesystem or below `DISK_LOW_BYTES`.
+const DISK_LOW_PERCENT: u64 = 10;
+const DISK_LOW_BYTES: u64 = 1 << 30;
+
+fn disk_low(total: u64, free: u64) -> bool {
+    free < DISK_LOW_BYTES || free.saturating_mul(100) < total.saturating_mul(DISK_LOW_PERCENT)
+}
+
+/// A margin above the low mark, so the issue does not flap around the threshold.
+fn disk_recovered(total: u64, free: u64) -> bool {
+    free >= DISK_LOW_BYTES + DISK_LOW_BYTES / 2
+        && free.saturating_mul(100) >= total.saturating_mul(DISK_LOW_PERCENT + 2)
+}
+
+fn gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1_073_741_824.0)
+}
+
+fn disk_message(total: u64, free: u64) -> String {
+    let percent = (free * 100).checked_div(total).unwrap_or(0);
+    format!("{} free of {} ({percent}%)", gb(free), gb(total))
+}
+
+/// Serializes disk checks; a check that is still cleaning up skips the next minute.
+static DISK_CHECK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Check free space where forgenerd and Docker keep their data. On first crossing the low
+/// mark, clean up old images; if that is not enough, raise the issue and notify once.
+/// The issue clears by itself once enough space is free again.
+async fn check_disk(state: AppState) {
+    let Ok(_guard) = DISK_CHECK.try_lock() else {
+        return;
+    };
+    let space = || crate::docker::container::filesystem_space(&state.data_dir);
+    let (total, free) = match space() {
+        Ok(space) => space,
+        Err(err) => {
+            tracing::warn!(error = %err, "reading free disk space failed");
+            return;
+        }
+    };
+    let raised = state.issues.get(crate::notify::DISK_LOW).is_some();
+    if raised {
+        let issue = (!disk_recovered(total, free)).then(|| disk_issue(total, free));
+        if issue.is_none() {
+            tracing::info!(free_bytes = free, "disk space recovered");
+        }
+        state.issues.set(crate::notify::DISK_LOW, issue);
+        return;
+    }
+    if !disk_low(total, free) {
+        return;
+    }
+    tracing::warn!(free_bytes = free, "low disk space; cleaning up old images");
+    if let Err(err) = run_cleanup(&state).await {
+        tracing::warn!(error = %err, "cleanup for low disk space failed");
+    }
+    let (total, free) = space().unwrap_or((total, free));
+    if !disk_low(total, free) {
+        return;
+    }
+    state
+        .issues
+        .set(crate::notify::DISK_LOW, Some(disk_issue(total, free)));
+    crate::notify::dispatch(
+        state.db.clone(),
+        state.cipher.clone(),
+        crate::notify::Event {
+            kind: crate::notify::DISK_LOW,
+            app_id: String::new(),
+            app_name: String::new(),
+            from: String::new(),
+            to: String::new(),
+            detail: format!("{} after cleaning up old images", disk_message(total, free)),
+        },
+    );
+}
+
+fn disk_issue(total: u64, free: u64) -> Issue {
+    Issue {
+        kind: crate::notify::DISK_LOW,
+        message: format!("Low disk space: {}", disk_message(total, free)),
+        link: "/maintenance",
+    }
 }
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -486,7 +609,37 @@ fn strip_ansi(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_newer, strip_ansi};
+    use super::{
+        DISK_LOW_BYTES, Issues, disk_issue, disk_low, disk_recovered, is_newer, strip_ansi,
+    };
+
+    const GB: u64 = 1 << 30;
+
+    #[test]
+    fn disk_thresholds() {
+        assert!(!disk_low(100 * GB, 20 * GB));
+        assert!(disk_low(100 * GB, 9 * GB));
+        assert!(disk_low(5 * GB, DISK_LOW_BYTES - 1));
+        // Between the low mark and the recovery margin, a raised issue stays raised.
+        assert!(!disk_low(100 * GB, 11 * GB));
+        assert!(!disk_recovered(100 * GB, 11 * GB));
+        assert!(disk_recovered(100 * GB, 12 * GB));
+    }
+
+    #[test]
+    fn issues_replace_and_clear() {
+        let issues = Issues::default();
+        issues.set("system.disk_low", Some(disk_issue(100 * GB, 5 * GB)));
+        issues.set("system.disk_low", Some(disk_issue(100 * GB, 4 * GB)));
+        let list = issues.list();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            list[0].message,
+            "Low disk space: 4.0 GB free of 100.0 GB (4%)"
+        );
+        issues.set("system.disk_low", None);
+        assert!(issues.list().is_empty());
+    }
 
     #[test]
     fn strips_terminal_colors() {

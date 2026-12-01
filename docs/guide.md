@@ -146,6 +146,11 @@ The **Maintenance** page shows disk usage, removes old app images and build cach
 schedule or on demand, always keeping the newest few images per app for rollback), and
 checks for new releases.
 
+forgenerd checks free disk space every minute. When less than 10% (or 1 GB) is free, it
+removes old app images first; if that is not enough, every panel page shows a warning and a
+`system.disk_low` notification is sent once. The warning clears by itself when space is
+freed.
+
 ### Upgrade
 
 Re-run the installer. The binary is replaced in place, database migrations run on

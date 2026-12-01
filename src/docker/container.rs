@@ -485,7 +485,7 @@ pub async fn disk_usage(docker: &Docker, path: &std::path::Path) -> Result<DiskU
 }
 
 /// (total, available to unprivileged users) bytes of the filesystem holding `path`.
-fn filesystem_space(path: &std::path::Path) -> Result<(u64, u64)> {
+pub fn filesystem_space(path: &std::path::Path) -> Result<(u64, u64)> {
     use std::os::unix::ffi::OsStrExt;
 
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())?;

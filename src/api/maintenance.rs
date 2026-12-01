@@ -8,7 +8,7 @@ use super::AppState;
 use crate::auth::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::executor::DiskUsage;
-use crate::maintenance::{self, CleanupConfig, CleanupReport, UpdateProgress, UpdateStatus};
+use crate::maintenance::{self, CleanupConfig, CleanupReport, Issue, UpdateProgress, UpdateStatus};
 use crate::panel_backup::{self, LastRun};
 
 pub fn routes() -> Router<AppState> {
@@ -19,6 +19,7 @@ pub fn routes() -> Router<AppState> {
         .route("/cleanup", get(show_cleanup).patch(update_cleanup))
         .route("/cleanup/run", post(run_cleanup))
         .route("/disk", get(disk_usage))
+        .route("/issues", get(issues))
         .route(
             "/panel-backup",
             get(show_panel_backup).patch(update_panel_backup),
@@ -87,6 +88,11 @@ async fn run_cleanup(_: AuthUser, State(state): State<AppState>) -> AppResult<Js
         .await?
         .map(Json)
         .ok_or_else(|| AppError::Conflict("a cleanup is already running".into()))
+}
+
+/// Server-wide problems that need the admin's attention; empty when all is well.
+async fn issues(_: AuthUser, State(state): State<AppState>) -> Json<Vec<Issue>> {
+    Json(state.issues.list())
 }
 
 /// Disk used by Docker on the local node, and free space where forgenerd keeps its data.

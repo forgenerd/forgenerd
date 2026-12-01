@@ -12,6 +12,8 @@ pub const KINDS: [&str; 4] = ["discord", "slack", "telegram", "generic"];
 pub const STATUS_CHANGED: &str = "app.status_changed";
 pub const BACKUP_FAILED: &str = "backup.failed";
 pub const JOB_FAILED: &str = "job.failed";
+/// The server is running out of disk space; not tied to an app.
+pub const DISK_LOW: &str = "system.disk_low";
 /// Sent from the panel to check a target's setup.
 pub const TEST: &str = "test";
 
@@ -20,7 +22,7 @@ const TELEGRAM_DETAIL_CHARS: usize = 3500;
 
 #[derive(Debug, Clone)]
 pub struct Event {
-    /// `app.status_changed`, `backup.failed`, `job.failed` or `test`.
+    /// `app.status_changed`, `backup.failed`, `job.failed`, `system.disk_low` or `test`.
     pub kind: &'static str,
     pub app_id: String,
     pub app_name: String,
@@ -40,6 +42,7 @@ impl Event {
                 "forgenerd: scheduled job `{}` of app `{}` failed: {}",
                 self.from, self.app_name, self.detail
             ),
+            DISK_LOW => format!("forgenerd: low disk space: {}", self.detail),
             TEST => "forgenerd: test notification; this target is set up correctly".into(),
             _ => format!(
                 "forgenerd: app `{}` changed from {} to {}: {}",
@@ -72,6 +75,7 @@ impl Event {
                 "🔴 Backup of <b>{app}</b> failed\n{detail}\n<i>{} · forgenerd</i>",
                 html_escape(&self.from)
             ),
+            DISK_LOW => format!("🟠 <b>Low disk space</b>\n{detail}\n<i>forgenerd</i>"),
             JOB_FAILED => format!(
                 "🔴 Scheduled job of <b>{app}</b> failed\n{detail}\n<i>{} · forgenerd</i>",
                 html_escape(&self.from)

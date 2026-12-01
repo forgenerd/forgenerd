@@ -5,7 +5,7 @@
 	import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import type { LayoutProps } from './$types';
-	import { get, post, ApiError, errorMessage, type Node, type UpdateStatus, type User } from '#lib/api.ts';
+	import { get, post, ApiError, errorMessage, type Issue, type Node, type UpdateStatus, type User } from '#lib/api.ts';
 	import { session } from '#lib/session.svelte.ts';
 	import { toasts } from '#lib/toast.svelte.ts';
 	import AuthScreen from '#lib/components/AuthScreen.svelte';
@@ -17,6 +17,7 @@
 	let loadError = $state('');
 	let version = $state('');
 	let availableUpdate = $state<string | null>(null);
+	let issues = $state<Issue[]>([]);
 	let navOpen = $state(false);
 	let navigating = $state(false);
 
@@ -31,6 +32,7 @@
 		session.user = null;
 		session.node = null;
 		availableUpdate = null;
+		issues = [];
 		view = next;
 		if (page.url.pathname !== '/') await goto('/', { replaceState: true });
 	}
@@ -57,6 +59,15 @@
 		}
 	}
 
+	async function loadIssues() {
+		if (view !== 'app') return;
+		try {
+			issues = await get<Issue[]>('/maintenance/issues');
+		} catch (e) {
+			if (e instanceof ApiError && e.status === 401) await showAuth('login');
+		}
+	}
+
 	async function load() {
 		try {
 			const status = await get<{ setup_required: boolean; version: string }>('/auth/status');
@@ -70,6 +81,7 @@
 			session.node = nodes[0] ?? null;
 			view = 'app';
 			void checkForUpdates();
+			void loadIssues();
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 401) await showAuth('login');
 			else {
@@ -86,6 +98,8 @@
 
 	onMount(() => {
 		load();
+		const poll = setInterval(loadIssues, 60_000);
+		return () => clearInterval(poll);
 	});
 	$effect(() => {
 		page.url.pathname;
@@ -159,6 +173,15 @@
 				{/if}
 				<button class="btn btn-ghost btn-sm" onclick={logout}><Icon name="logout" size={18} /> Log out</button>
 			</header>
+			{#each issues as issue (issue.kind)}
+				<div class="flex items-center gap-2.5 border-b border-warn/40 bg-warn-soft px-4 py-2.5 text-[13px] text-warn sm:px-6" role="alert">
+					<Icon name="warning" size={18} filled class="shrink-0" />
+					<span class="flex-1">{issue.message}</span>
+					{#if !page.url.pathname.startsWith(issue.link)}
+						<a href={issue.link} class="font-medium underline underline-offset-2">Open {issue.link.slice(1)}</a>
+					{/if}
+				</div>
+			{/each}
 			<main class="shell-main">
 				{@render children()}
 			</main>

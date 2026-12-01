@@ -51,6 +51,8 @@ pub struct AppState {
     pub login_throttle: Arc<LoginThrottle>,
     /// One-click app blueprints, downloaded from the blueprints catalog.
     pub catalog: Arc<crate::blueprints::Catalog>,
+    /// Server-wide problems shown as a banner on every panel page.
+    pub issues: Arc<crate::maintenance::Issues>,
 }
 
 impl AppState {
@@ -73,6 +75,7 @@ impl AppState {
             timing: DeployTiming::default(),
             login_throttle: Arc::default(),
             catalog: Arc::default(),
+            issues: Arc::default(),
         }
     }
 }
