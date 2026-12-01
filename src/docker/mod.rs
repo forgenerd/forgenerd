@@ -30,6 +30,33 @@ use crate::executor::RegistryAuth;
 
 pub const NETWORK: &str = "forgenerd-internal";
 
+/// Log driver and rotation for every long-running container forgenerd creates. Docker's
+/// default `json-file` driver never rotates, so a chatty app would slowly fill the disk.
+/// Keeps `json-file` so `docker logs` and tools reading the files keep working.
+const LOG_DRIVER: &str = "json-file";
+const LOG_OPTIONS: [(&str, &str); 2] = [("max-size", "10m"), ("max-file", "3")];
+
+pub fn log_config() -> bollard::models::HostConfigLogConfig {
+    bollard::models::HostConfigLogConfig {
+        typ: Some(LOG_DRIVER.into()),
+        config: Some(
+            LOG_OPTIONS
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        ),
+    }
+}
+
+/// The same policy as a Compose `logging` section.
+pub fn compose_logging() -> Value {
+    let options: Map<String, Value> = LOG_OPTIONS
+        .iter()
+        .map(|(k, v)| (k.to_string(), json!(v)))
+        .collect();
+    json!({ "driver": LOG_DRIVER, "options": options })
+}
+
 pub fn connect() -> Result<Docker> {
     Docker::connect_with_local_defaults().context("connecting to the Docker socket")
 }
