@@ -333,6 +333,13 @@ export interface Settings {
 	acme_email: string | null;
 }
 
+/** A server-wide problem, shown as a banner until it is resolved. */
+export interface Issue {
+	kind: string;
+	message: string;
+	link: string;
+}
+
 export interface UpdateStatus {
 	current: string;
 	latest: string;
