@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/forgenerd/forgenerd/compare/v0.10.3...v0.11.0) (2026-12-01)
+
+
+### Features
+
+* warn on low disk space ([#22](https://github.com/forgenerd/forgenerd/issues/22)) ([a13b851](https://github.com/forgenerd/forgenerd/commit/a13b8519a24adbbe8f7f8c3289c3db597e12ae1b))
+
 ## [0.10.3](https://github.com/forgenerd/forgenerd/compare/v0.10.2...v0.10.3) (2026-11-29)
 
 
