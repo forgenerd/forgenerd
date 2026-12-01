@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.0](https://github.com/forgenerd/forgenerd/compare/v0.11.0...v0.12.0) (2026-12-01)
+
+
+### Features
+
+* rotate container logs ([#24](https://github.com/forgenerd/forgenerd/issues/24)) ([765d5fe](https://github.com/forgenerd/forgenerd/commit/765d5fe290d5e1d18674d647de54ea4e57aed6e6))
+
 ## [0.11.0](https://github.com/forgenerd/forgenerd/compare/v0.10.3...v0.11.0) (2026-12-01)
 
 
