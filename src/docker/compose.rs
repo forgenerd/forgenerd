@@ -145,6 +145,10 @@ pub fn inject(mut stack: Value, spec: &ComposeSpec) -> Result<Value> {
         // firewalls (Docker writes its own iptables rules).
         service.remove("ports");
         service.insert("restart".into(), json!("unless-stopped"));
+        // A stack's own `logging` wins; otherwise rotate like every other container.
+        service
+            .entry("logging")
+            .or_insert_with(super::compose_logging);
         let labels = service
             .entry("labels")
             .or_insert_with(|| json!({}))
@@ -278,5 +282,25 @@ mod tests {
         assert_eq!(db["restart"], "unless-stopped");
         assert_eq!(db["labels"]["tier"], "data");
         assert!(out.get("networks").is_none());
+    }
+
+    #[test]
+    fn inject_rotates_logs_unless_the_stack_sets_logging() {
+        let stack = json!({
+            "services": {
+                "web": {"image": "nginx"},
+                "db": {"image": "postgres", "logging": {"driver": "local"}}
+            }
+        });
+        let out = inject(stack, &spec(None)).unwrap();
+        assert_eq!(
+            out["services"]["web"]["logging"],
+            crate::docker::compose_logging()
+        );
+        assert_eq!(
+            out["services"]["web"]["logging"]["options"]["max-size"],
+            "10m"
+        );
+        assert_eq!(out["services"]["db"]["logging"], json!({"driver": "local"}));
     }
 }

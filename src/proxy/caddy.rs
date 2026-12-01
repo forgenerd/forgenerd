@@ -78,7 +78,12 @@ pub async fn ensure_container(docker: &Docker, paths: &CaddyPaths) -> Result<()>
             let mounted_here = info.mounts.iter().flatten().any(|m| {
                 m.destination.as_deref() == Some(RUN_DIR) && m.source.as_deref() == Some(&host_dir)
             });
-            if image == Some(IMAGE) && mounted_here {
+            let rotates_logs = info
+                .host_config
+                .as_ref()
+                .and_then(|h| h.log_config.as_ref())
+                == Some(&docker::log_config());
+            if image == Some(IMAGE) && mounted_here && rotates_logs {
                 let running =
                     info.state.and_then(|s| s.status) == Some(ContainerStateStatusEnum::RUNNING);
                 if !running {
@@ -94,7 +99,7 @@ pub async fn ensure_container(docker: &Docker, paths: &CaddyPaths) -> Result<()>
             // `forgenerd-caddy-data` volume and survive.
             tracing::info!(
                 container = CONTAINER,
-                "proxy container config changed (image or data dir); recreating"
+                "proxy container config changed (image, data dir or logging); recreating"
             );
             crate::docker::container::remove(docker, CONTAINER).await?;
         }
@@ -147,6 +152,7 @@ pub async fn ensure_container(docker: &Docker, paths: &CaddyPaths) -> Result<()>
                 bind("443/tcp"),
                 bind("443/udp"),
             ])),
+            log_config: Some(docker::log_config()),
             mounts: Some(vec![
                 Mount {
                     source: Some(host_dir),

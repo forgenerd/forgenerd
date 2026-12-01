@@ -151,6 +151,10 @@ removes old app images first; if that is not enough, every panel page shows a wa
 `system.disk_low` notification is sent once. The warning clears by itself when space is
 freed.
 
+Container logs are rotated: each app, Compose service (unless the stack sets its own
+`logging`) and Caddy keeps at most 30 MB of logs (three 10 MB files). Apps pick this up on
+their next deploy.
+
 ### Upgrade
 
 Re-run the installer. The binary is replaced in place, database migrations run on

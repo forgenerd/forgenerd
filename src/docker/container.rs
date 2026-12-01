@@ -128,6 +128,7 @@ fn create_body(spec: &ContainerSpec) -> ContainerCreateBody {
             // Same as the memory limit: no extra swap on top of it.
             memory_swap: spec.memory_limit_mb.map(|mb| i64::from(mb) * 1024 * 1024),
             nano_cpus: spec.cpu_limit.map(|cores| (cores * 1e9).round() as i64),
+            log_config: Some(super::log_config()),
             ..Default::default()
         }),
         ..Default::default()
@@ -529,4 +530,29 @@ pub async fn publish_alias(docker: &Docker, id: &str, alias: &str) -> Result<()>
         )
         .await
         .with_context(|| format!("attaching {id} to {NETWORK} as {alias}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn containers_rotate_their_logs() {
+        let spec = ContainerSpec {
+            app_id: "app-1".into(),
+            resource_name: "shop".into(),
+            deployment_id: "d".into(),
+            image: "nginx".into(),
+            env: Default::default(),
+            container_port: 80,
+            volumes: Vec::new(),
+            memory_limit_mb: None,
+            cpu_limit: None,
+        };
+        let log = create_body(&spec).host_config.unwrap().log_config.unwrap();
+        assert_eq!(log.typ.as_deref(), Some("json-file"));
+        let options = log.config.unwrap();
+        assert_eq!(options["max-size"], "10m");
+        assert_eq!(options["max-file"], "3");
+    }
 }
