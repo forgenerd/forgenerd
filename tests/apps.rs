@@ -178,12 +178,16 @@ async fn deploy_configures_container_and_routes() {
             ProxyRoute {
                 hostnames: vec!["plain.example.com".into()],
                 upstream: upstream.clone(),
-                force_https: false
+                force_https: false,
+                redirect_to: None,
+                basic_auth: None,
             },
             ProxyRoute {
                 hostnames: vec!["who.example.com".into()],
                 upstream,
-                force_https: true
+                force_https: true,
+                redirect_to: None,
+                basic_auth: None,
             },
         ]
     );
@@ -542,6 +546,8 @@ async fn apps_are_exposed_on_the_root_domain_by_default() {
         hostnames: vec![host.into()],
         upstream: upstream.clone(),
         force_https,
+        redirect_to: None,
+        basic_auth: None,
     };
 
     // Setting the root domain exposes existing apps immediately.
@@ -702,6 +708,8 @@ async fn rename_moves_hostname_and_alias_but_keeps_docker_names() {
             hostnames: vec!["new.example.com".into()],
             upstream: format!("{}:80", container_name("old", dep_id)),
             force_https: true,
+            redirect_to: None,
+            basic_auth: None,
         }]
     );
     assert_eq!(
@@ -745,4 +753,104 @@ async fn rename_moves_hostname_and_alias_but_keeps_docker_names() {
         )
         .await;
     assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+}
+
+#[tokio::test]
+async fn domains_redirect_and_apps_take_a_password() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    t.patch(
+        "/api/v1/settings",
+        json!({"root_domain": "apps.test"}),
+        &auth,
+    )
+    .await;
+    let pid = project(&t, &auth).await;
+    let web = app(&t, &auth, &pid, "web").await;
+    let id = web["id"].as_str().unwrap().to_string();
+    let dep = deploy(&t, &auth, &id).await;
+    let upstream = format!("{}:80", container_name("web", dep["id"].as_str().unwrap()));
+    let url = format!("/api/v1/apps/{id}");
+
+    // Only hostnames the app serves itself can be redirect targets.
+    for target in ["elsewhere.com", "www.example.com", "web.apps.test"] {
+        let res = t
+            .patch(
+                &url,
+                json!({"domains": [
+                    {"hostname": "www.example.com", "redirect_to": target},
+                    {"hostname": "old.example.com", "redirect_to": "www.example.com"},
+                ]}),
+                &auth,
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{target}");
+    }
+
+    let res = t
+        .patch(
+            &url,
+            json!({
+                "domains": [
+                    {"hostname": "example.com", "force_https": false},
+                    {"hostname": "www.example.com", "redirect_to": "example.com"},
+                    {"hostname": "go.example.com", "redirect_to": "web.apps.test"},
+                ],
+                "basic_auth": {"username": "admin", "password": "correct horse"},
+            }),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let body = res.json();
+    assert_eq!(body["basic_auth_user"], "admin");
+    assert!(
+        body.get("basic_auth_hash").is_none(),
+        "the hash is never returned"
+    );
+    assert_eq!(body["domains"][2]["redirect_to"], "example.com");
+    assert_eq!(body["redeploy_required"], false);
+
+    let routes = t.fake.proxy().routes;
+    let hash = routes[0].basic_auth.as_ref().unwrap().hash.clone();
+    assert!(bcrypt::verify("correct horse", &hash).unwrap());
+    let route = |host: &str, force_https: bool, redirect_to: Option<&str>| ProxyRoute {
+        hostnames: vec![host.into()],
+        upstream: upstream.clone(),
+        force_https,
+        redirect_to: redirect_to.map(Into::into),
+        basic_auth: Some(forgenerd::executor::BasicAuth {
+            username: "admin".into(),
+            hash: hash.clone(),
+        }),
+    };
+    assert_eq!(
+        routes,
+        vec![
+            route("example.com", false, None),
+            route("go.example.com", true, Some("https://web.apps.test")),
+            route("web.apps.test", true, None),
+            route("www.example.com", true, Some("http://example.com")),
+        ]
+    );
+    // Redirects are not where the app lives.
+    let board = t.get("/api/v1/apps", Some(&auth)).await.json();
+    assert_eq!(board[0]["domains"], json!(["web.apps.test", "example.com"]));
+
+    // A rename carries redirects to the default domain along with it.
+    let res = t.patch(&url, json!({"name": "site"}), &auth).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["domains"][1]["redirect_to"], "site.apps.test");
+
+    let res = t
+        .patch(
+            &url,
+            json!({"basic_auth": {"username": "a:b", "password": "correct horse"}}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let res = t.patch(&url, json!({"basic_auth": null}), &auth).await;
+    assert_eq!(res.json()["basic_auth_user"], Value::Null);
+    assert!(t.fake.proxy().routes.iter().all(|r| r.basic_auth.is_none()));
 }

@@ -25,7 +25,7 @@ account to sign up for and no cloud service in the loop.
 | :--- | :--- |
 | **Deploy** | A Docker image (public or from a private registry), a git repository (Dockerfile or Railpack) or a Compose stack, with push-to-deploy webhooks from GitHub, Gitea and GitLab |
 | **Zero downtime** | New versions must pass a health check before taking traffic, and previous images are kept for one-click rollback |
-| **Networking** | Automatic HTTPS for custom domains and `<app>.<your-domain>`, plus a private network where apps reach each other by name |
+| **Networking** | Automatic HTTPS for custom domains and `<app>.<your-domain>`, `www` redirects, optional password protection, plus a private network where apps reach each other by name |
 | **Blueprints** | One-click databases and apps (Postgres, Redis, n8n, Uptime Kuma, WordPress and more) from the [blueprints catalog](https://github.com/forgenerd/blueprints), updated without a forgenerd release |
 | **Backups** | Scheduled backups to S3 (AWS, Cloudflare R2, Backblaze B2, MinIO) with retention and one-click restore, including the panel itself |
 | **Scheduled jobs** | Cron commands that run in a throwaway container from the app's image, with run history and failure alerts |

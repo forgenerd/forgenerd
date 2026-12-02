@@ -133,6 +133,20 @@ pub struct ProxyRoute {
     /// `host:port` dialed by Caddy over `forgenerd-internal`.
     pub upstream: String,
     pub force_https: bool,
+    /// Answer with a 301 to this origin (`https://example.com`), keeping the request
+    /// URI, instead of proxying to `upstream`.
+    #[serde(default)]
+    pub redirect_to: Option<String>,
+    /// Require these credentials before proxying.
+    #[serde(default)]
+    pub basic_auth: Option<BasicAuth>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasicAuth {
+    pub username: String,
+    /// bcrypt hash.
+    pub hash: String,
 }
 
 /// The complete desired proxy state of a node. `sync_proxy_routes` replaces everything.

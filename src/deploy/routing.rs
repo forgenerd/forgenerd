@@ -9,7 +9,7 @@ use sqlx::SqlitePool;
 use crate::api::AppState;
 use crate::db::get_setting;
 use crate::error::AppResult;
-use crate::executor::{ProxyConfig, ProxyRoute, compose_container_name, container_name};
+use crate::executor::{BasicAuth, ProxyConfig, ProxyRoute, compose_container_name, container_name};
 use crate::validate;
 
 pub const ROOT_DOMAIN: &str = "root_domain";
@@ -85,6 +85,16 @@ struct RoutedApp {
     container_port: i64,
     deploy_type: String,
     compose_service: Option<String>,
+    basic_auth_user: Option<String>,
+    basic_auth_hash: Option<String>,
+}
+
+#[derive(Clone, sqlx::FromRow)]
+struct RoutedDomain {
+    app_id: String,
+    hostname: String,
+    force_https: bool,
+    redirect_to: Option<String>,
 }
 
 pub async fn sync_node(state: &AppState, node_id: &str) -> AppResult<()> {
@@ -92,15 +102,16 @@ pub async fn sync_node(state: &AppState, node_id: &str) -> AppResult<()> {
     let _guard = lock.lock().await;
 
     let apps = sqlx::query_as::<_, RoutedApp>(
-        "SELECT id, name, resource_name, active_deployment_id, container_port, deploy_type, compose_service \
+        "SELECT id, name, resource_name, active_deployment_id, container_port, deploy_type, compose_service, \
+         basic_auth_user, basic_auth_hash \
          FROM apps WHERE node_id = ? AND active_deployment_id IS NOT NULL AND exposed = 1 \
          ORDER BY name",
     )
     .bind(node_id)
     .fetch_all(&state.db)
     .await?;
-    let custom: Vec<(String, String, bool)> = sqlx::query_as(
-        "SELECT d.app_id, d.hostname, d.force_https FROM domains d \
+    let custom = sqlx::query_as::<_, RoutedDomain>(
+        "SELECT d.app_id, d.hostname, d.force_https, d.redirect_to FROM domains d \
          JOIN apps a ON a.id = d.app_id WHERE a.node_id = ? ORDER BY d.hostname",
     )
     .bind(node_id)
@@ -120,21 +131,28 @@ pub async fn sync_node(state: &AppState, node_id: &str) -> AppResult<()> {
             container_name(&app.resource_name, &app.active_deployment_id)
         };
         let upstream = format!("{container}:{}", app.container_port);
-        let hosts = names
+        let basic_auth = match (app.basic_auth_user, app.basic_auth_hash) {
+            (Some(username), Some(hash)) => Some(BasicAuth { username, hash }),
+            _ => None,
+        };
+        let hosts: Vec<RoutedDomain> = names
             .default_for(&app.name)
-            .map(|h| (h, true))
+            .map(|hostname| RoutedDomain {
+                app_id: app.id.clone(),
+                hostname,
+                force_https: true,
+                redirect_to: None,
+            })
             .into_iter()
-            .chain(
-                custom
-                    .iter()
-                    .filter(|(id, _, _)| *id == app.id)
-                    .map(|(_, h, https)| (h.clone(), *https)),
-            );
-        for (hostname, force_https) in hosts {
+            .chain(custom.iter().filter(|d| d.app_id == app.id).cloned())
+            .collect();
+        for host in &hosts {
             routes.push(ProxyRoute {
-                hostnames: vec![hostname],
+                hostnames: vec![host.hostname.clone()],
                 upstream: upstream.clone(),
-                force_https,
+                force_https: host.force_https,
+                redirect_to: redirect_origin(host, &hosts),
+                basic_auth: basic_auth.clone(),
             });
         }
     }
@@ -157,4 +175,59 @@ pub async fn sync_node(state: &AppState, node_id: &str) -> AppResult<()> {
         .get(node_id)?
         .sync_proxy_routes(&config)
         .await
+}
+
+/// Where a redirecting domain points, as an origin. A target that is no longer served
+/// by the app (the root domain changed, say) never strands the domain: it is served.
+fn redirect_origin(host: &RoutedDomain, hosts: &[RoutedDomain]) -> Option<String> {
+    let target = host.redirect_to.as_deref()?;
+    match hosts
+        .iter()
+        .find(|t| t.hostname == target && t.redirect_to.is_none())
+    {
+        Some(t) => Some(format!(
+            "{}://{target}",
+            if t.force_https { "https" } else { "http" }
+        )),
+        None => {
+            tracing::warn!(
+                domain = %host.hostname,
+                target,
+                "redirect target is not served by the app; serving the domain instead"
+            );
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn domain(hostname: &str, force_https: bool, redirect_to: Option<&str>) -> RoutedDomain {
+        RoutedDomain {
+            app_id: "a".into(),
+            hostname: hostname.into(),
+            force_https,
+            redirect_to: redirect_to.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn redirects_only_to_served_hostnames() {
+        let hosts = [
+            domain("example.com", true, None),
+            domain("plain.example.com", false, None),
+            domain("www.example.com", true, Some("example.com")),
+            domain("old.example.com", true, Some("plain.example.com")),
+            domain("gone.example.com", true, Some("app.oldroot.com")),
+            domain("chain.example.com", true, Some("www.example.com")),
+        ];
+        let origin = |i: usize| redirect_origin(&hosts[i], &hosts);
+        assert_eq!(origin(0), None);
+        assert_eq!(origin(2).as_deref(), Some("https://example.com"));
+        assert_eq!(origin(3).as_deref(), Some("http://plain.example.com"));
+        assert_eq!(origin(4), None);
+        assert_eq!(origin(5), None);
+    }
 }

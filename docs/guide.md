@@ -51,6 +51,15 @@ The panel is then served at `https://hero.example.com`, and each exposed app at
 `https://<app>.example.com`. Certificates are issued automatically. Apps can also have
 custom domains, set on their **Domains** tab.
 
+A custom domain can redirect instead of serving the app: set `www.example.com` to
+**Redirect to example.com** and visitors get a permanent (301) redirect that keeps the
+path and query. A domain can only redirect to the app's default domain or to another of
+its domains that serves the app.
+
+To keep an app private without taking it offline, set a username and password under
+**Password protection** on the same tab. The proxy then asks for them on every domain of
+the app. The password is stored only as a bcrypt hash and is never shown again.
+
 ## Deploy an app
 
 1. Create a project, then an app inside it.

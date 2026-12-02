@@ -267,7 +267,7 @@
 		{:else if tab === 'services' && app.deploy_type === 'compose'}
 				<Services {app} onchange={load} />
 		{:else if tab === 'domains'}
-			{#key `${app.exposed}|${app.default_domain}|` + app.domains.map((d) => d.hostname + d.force_https).join()}
+			{#key `${app.exposed}|${app.default_domain}|${app.basic_auth_user}|` + app.domains.map((d) => d.hostname + d.force_https + d.redirect_to).join()}
 				<Domains {app} onchange={load} />
 			{/key}
 		{:else if tab === 'config'}

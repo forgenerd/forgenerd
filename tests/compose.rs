@@ -168,7 +168,9 @@ async fn compose_deploy_routes_through_exposed_service() {
         vec![ProxyRoute {
             hostnames: vec!["shop.example.com".into()],
             upstream: "forgenerd-shop-web-1:80".into(),
-            force_https: true
+            force_https: true,
+            redirect_to: None,
+            basic_auth: None,
         }]
     );
     let app = t
