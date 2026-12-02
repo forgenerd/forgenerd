@@ -3,6 +3,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { get, patch, queueRedeploy, errorMessage, type AppDetail, type ComposeService } from '#lib/api.ts';
 	import { notify } from '#lib/toast.svelte.ts';
+	import { parseDotenv } from '#lib/dotenv.ts';
 
 	let { app: live, onsaved }: { app: AppDetail; onsaved: () => void | Promise<void> } = $props();
 	// The form edits a snapshot; the parent remounts this component after each save.
@@ -63,6 +64,43 @@
 	}
 	function removeEnv(i: number) {
 		env.splice(i, 1);
+	}
+
+	// Pasting a .env file fills in the rows; nothing is saved until Save changes.
+	let pasting = $state(false);
+	let pasted = $state('');
+	let pasteSecret = $state(true);
+	let pasteErrors = $state<string[]>([]);
+	function closePaste() {
+		pasting = false;
+		pasted = '';
+		pasteErrors = [];
+	}
+	function applyPaste() {
+		const { vars, errors } = parseDotenv(pasted);
+		pasteErrors = errors;
+		if (errors.length) return;
+		if (vars.size === 0) {
+			pasteErrors = ['No variables found.'];
+			return;
+		}
+		let added = 0;
+		let updated = 0;
+		env = env.filter((row) => row.key.trim() || row.value);
+		for (const [key, value] of vars) {
+			const row = env.find((r) => r.key.trim() === key);
+			if (row) {
+				row.value = value;
+				row.secret = pasteSecret;
+				updated++;
+			} else {
+				env.push({ key, value, secret: pasteSecret, stored: false, storedSecret: false });
+				added++;
+			}
+		}
+		closePaste();
+		const parts = [added && `${added} added`, updated && `${updated} updated`].filter(Boolean).join(', ');
+		notify(`${parts}. Save changes to apply.`);
 	}
 	function cancel() {
 		port = app.container_port;
@@ -167,8 +205,41 @@
 		<section class="panel">
 			<div class="panel-head">
 				<h2>Environment variables</h2>
-				<button type="button" class="btn btn-sm" onclick={addEnv}><Icon name="add" size={17} /> Add</button>
+				<div class="flex gap-2">
+					<button type="button" class="btn btn-sm" onclick={() => (pasting ? closePaste() : (pasting = true))} aria-expanded={pasting}>
+						<Icon name="description" size={17} /> Paste .env
+					</button>
+					<button type="button" class="btn btn-sm" onclick={addEnv}><Icon name="add" size={17} /> Add</button>
+				</div>
 			</div>
+			{#if pasting}
+				<div class="grid gap-3 border-b border-line px-5 py-4">
+					<label>
+						<span class="label">Contents of a .env file</span>
+						<textarea
+							class="input mono" rows="6"
+							bind:value={pasted}
+							placeholder={'DATABASE_URL=postgres://user:pass@main-db:5432/app\nNODE_ENV=production'}
+							spellcheck="false"
+							autocomplete="off"
+						></textarea>
+						<span class="mt-1 block text-xs text-muted">Existing variables with the same name are replaced. Comments and <code>export</code> are ignored.</span>
+					</label>
+					{#if pasteErrors.length}
+						<ul role="alert" class="rounded-md bg-bad-soft px-3 py-2 text-[13px] text-bad">
+							{#each pasteErrors as message (message)}<li>{message}</li>{/each}
+						</ul>
+					{/if}
+					<div class="flex flex-wrap items-center gap-3">
+						<button type="button" class="btn btn-sm btn-primary" onclick={applyPaste} disabled={!pasted.trim()}>Add variables</button>
+						<button type="button" class="btn btn-sm btn-ghost" onclick={closePaste}>Cancel</button>
+						<label class="flex items-center gap-1.5 text-xs text-muted">
+							<input type="checkbox" bind:checked={pasteSecret} />
+							<Icon name="lock" size={14} /> Mark as secret
+						</label>
+					</div>
+				</div>
+			{/if}
 			<div class="divide-y divide-line">
 				{#each env as row, i (i)}
 					<div class="grid items-center gap-2 px-5 py-2.5 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto]">

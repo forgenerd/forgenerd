@@ -69,6 +69,11 @@ the app. The password is stored only as a bcrypt hash and is never shown again.
    variables, volumes and resource limits on the **Config** tab.
 4. Click **Deploy**. The build log streams live.
 
+To bring over an existing `.env` file, click **Paste .env** above the environment
+variables and paste its contents. Comments, `export` and quoted values (including
+multi-line ones in double quotes) are understood, and variables that already exist are
+replaced. Nothing is saved until you click **Save changes**.
+
 For push-to-deploy, copy the webhook URL and secret from the app's **Deployments** tab
 into your git host. Pushes to the configured branch trigger a deploy.
 
