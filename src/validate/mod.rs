@@ -251,6 +251,25 @@ pub fn shell_command(field: &str, value: &str) -> AppResult<()> {
     }
 }
 
+/// HTTP basic auth credentials. The username cannot hold ':' (it ends the username in
+/// the header); bcrypt reads at most 72 bytes of a password.
+pub fn basic_auth(username: &str, password: &str) -> AppResult<()> {
+    let user_ok = !username.is_empty()
+        && username.len() <= 64
+        && !username
+            .chars()
+            .any(|c| c == ':' || c.is_whitespace() || c.is_control());
+    if !user_ok {
+        return Err(AppError::validation(
+            "username must be 1-64 characters without spaces or ':'",
+        ));
+    }
+    if password.len() < 8 || password.len() > 72 || password.contains('\0') {
+        return Err(AppError::validation("password must be 8-72 bytes"));
+    }
+    Ok(())
+}
+
 /// HTTP path for health checks: starts with '/', no whitespace or control characters.
 pub fn http_path(value: &str) -> AppResult<()> {
     let ok = value.starts_with('/')
@@ -311,6 +330,16 @@ pub fn health_timeout_secs(value: i64) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn basic_auth_credentials() {
+        assert!(basic_auth("admin", "correct horse").is_ok());
+        assert!(basic_auth("", "correct horse").is_err());
+        assert!(basic_auth("ad:min", "correct horse").is_err());
+        assert!(basic_auth("ad min", "correct horse").is_err());
+        assert!(basic_auth("admin", "short").is_err());
+        assert!(basic_auth("admin", &"x".repeat(73)).is_err());
+    }
 
     #[test]
     fn image_refs() {

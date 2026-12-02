@@ -45,7 +45,7 @@ macro_rules! app_columns {
         "id, project_id, node_id, name, resource_name, deploy_type, image_name, git_repo_url, git_branch, \
          build_method, compose_service, container_port, healthcheck_path, active_container_id, \
          active_deployment_id, status, exposed, memory_limit_mb, cpu_limit, health_timeout_secs, \
-         release_command, created_at, updated_at"
+         release_command, basic_auth_user, basic_auth_hash, created_at, updated_at"
     };
 }
 
@@ -83,6 +83,11 @@ pub struct App {
     /// Run with `/bin/sh -c` in a one-off container from each new image before it takes
     /// traffic; a non-zero exit fails the deployment. Image and git apps only.
     pub release_command: Option<String>,
+    /// Username for HTTP basic auth on every public hostname; `None` = no password.
+    pub basic_auth_user: Option<String>,
+    /// bcrypt hash of the basic auth password. Write-only: never serialized.
+    #[serde(skip)]
+    pub basic_auth_hash: Option<String>,
     pub created_at: NaiveDateTime,
     pub updated_at: NaiveDateTime,
 }
@@ -101,6 +106,8 @@ pub struct Domain {
     pub id: String,
     pub hostname: String,
     pub force_https: bool,
+    /// Another hostname of the same app this domain 301-redirects to; `None` = served.
+    pub redirect_to: Option<String>,
     pub created_at: NaiveDateTime,
 }
 

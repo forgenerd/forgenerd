@@ -20,7 +20,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 
 use crate::docker::{self, NETWORK, is_not_found};
-use crate::executor::ProxyConfig;
+use crate::executor::{ProxyConfig, ProxyRoute};
 
 pub const CONTAINER: &str = "forgenerd-caddy";
 pub const IMAGE: &str = "caddy:2.10.2-alpine";
@@ -182,27 +182,21 @@ pub async fn ensure_container(docker: &Docker, paths: &CaddyPaths) -> Result<()>
 /// Build the COMPLETE Caddy JSON config. `panel_upstream` is where the panel hostname
 /// (if any) is proxied to.
 pub fn build_config(config: &ProxyConfig, panel_upstream: Option<SocketAddr>) -> Value {
-    let proxy_route = |hosts: &[String], dial: &str| {
-        json!({
-            "match": [{ "host": hosts }],
-            "handle": [{ "handler": "reverse_proxy", "upstreams": [{ "dial": dial }] }],
-            "terminal": true
-        })
-    };
-
     let mut https_routes: Vec<Value> = Vec::new();
     let mut http_routes: Vec<Value> = Vec::new();
     if let (Some(host), Some(upstream)) = (&config.panel_hostname, panel_upstream) {
-        https_routes.push(proxy_route(
-            std::slice::from_ref(host),
-            &upstream.to_string(),
-        ));
+        https_routes.push(json!({
+            "match": [{ "host": [host] }],
+            "handle": [{ "handler": "reverse_proxy", "upstreams": [{ "dial": upstream.to_string() }] }],
+            "terminal": true
+        }));
     }
     for route in &config.routes {
-        https_routes.push(proxy_route(&route.hostnames, &route.upstream));
+        let json = route_json(route);
         if !route.force_https {
-            http_routes.push(proxy_route(&route.hostnames, &route.upstream));
+            http_routes.push(json.clone());
         }
+        https_routes.push(json);
     }
 
     let mut servers = serde_json::Map::new();
@@ -228,6 +222,33 @@ pub fn build_config(config: &ProxyConfig, panel_upstream: Option<SocketAddr>) ->
         });
     }
     json!({ "admin": { "listen": admin_listen() }, "apps": apps })
+}
+
+fn route_json(route: &ProxyRoute) -> Value {
+    let handle = if let Some(origin) = &route.redirect_to {
+        vec![json!({
+            "handler": "static_response",
+            "status_code": 301,
+            "headers": { "Location": [format!("{origin}{{http.request.uri}}")] }
+        })]
+    } else {
+        let mut handle = Vec::new();
+        if let Some(auth) = &route.basic_auth {
+            handle.push(json!({
+                "handler": "authentication",
+                "providers": { "http_basic": {
+                    "accounts": [{ "username": auth.username, "password": auth.hash }],
+                    "hash": { "algorithm": "bcrypt" },
+                    // bcrypt is slow by design: verify each distinct credential once.
+                    "hash_cache": {}
+                }}
+            }));
+        }
+        handle
+            .push(json!({ "handler": "reverse_proxy", "upstreams": [{ "dial": route.upstream }] }));
+        handle
+    };
+    json!({ "match": [{ "host": route.hostnames }], "handle": handle, "terminal": true })
 }
 
 /// POST the full config to the admin API's `/load` endpoint over the Unix socket.
@@ -265,14 +286,64 @@ pub async fn load(socket: &Path, config: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::executor::ProxyRoute;
+    use crate::executor::BasicAuth;
 
     fn route(host: &str, upstream: &str, force_https: bool) -> ProxyRoute {
         ProxyRoute {
             hostnames: vec![host.into()],
             upstream: upstream.into(),
             force_https,
+            redirect_to: None,
+            basic_auth: None,
         }
+    }
+
+    #[test]
+    fn redirects_keep_the_request_uri() {
+        let cfg = build_config(
+            &ProxyConfig {
+                routes: vec![ProxyRoute {
+                    redirect_to: Some("https://example.com".into()),
+                    ..route("www.example.com", "forgenerd-a-1:8080", false)
+                }],
+                ..Default::default()
+            },
+            None,
+        );
+        for server in ["https", "http"] {
+            let handle = &cfg["apps"]["http"]["servers"][server]["routes"][0]["handle"];
+            assert_eq!(handle.as_array().unwrap().len(), 1);
+            assert_eq!(handle[0]["handler"], "static_response");
+            assert_eq!(handle[0]["status_code"], 301);
+            assert_eq!(
+                handle[0]["headers"]["Location"][0],
+                "https://example.com{http.request.uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn basic_auth_guards_the_proxy() {
+        let cfg = build_config(
+            &ProxyConfig {
+                routes: vec![ProxyRoute {
+                    basic_auth: Some(BasicAuth {
+                        username: "admin".into(),
+                        hash: "$2b$12$abc".into(),
+                    }),
+                    ..route("a.example.com", "forgenerd-a-1:8080", true)
+                }],
+                ..Default::default()
+            },
+            None,
+        );
+        let handle = &cfg["apps"]["http"]["servers"]["https"]["routes"][0]["handle"];
+        assert_eq!(handle[0]["handler"], "authentication");
+        let basic = &handle[0]["providers"]["http_basic"];
+        assert_eq!(basic["accounts"][0]["username"], "admin");
+        assert_eq!(basic["accounts"][0]["password"], "$2b$12$abc");
+        assert_eq!(basic["hash"]["algorithm"], "bcrypt");
+        assert_eq!(handle[1]["handler"], "reverse_proxy");
     }
 
     #[test]

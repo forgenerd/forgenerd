@@ -68,10 +68,11 @@ async fn list(_: AuthUser, State(state): State<AppState>) -> AppResult<Json<Vec<
     ))
     .fetch_all(&state.db)
     .await?;
-    let domains: Vec<(String, String)> =
-        sqlx::query_as("SELECT app_id, hostname FROM domains ORDER BY hostname")
-            .fetch_all(&state.db)
-            .await?;
+    let domains: Vec<(String, String)> = sqlx::query_as(
+        "SELECT app_id, hostname FROM domains WHERE redirect_to IS NULL ORDER BY hostname",
+    )
+    .fetch_all(&state.db)
+    .await?;
     // Latest deployment per app (window function keeps it to one query).
     let latest = sqlx::query_as::<_, Deployment>(concat!(
         "SELECT ",
@@ -558,7 +559,8 @@ pub(super) struct AppDetail {
 pub(super) async fn detail(state: &AppState, id: &str) -> AppResult<AppDetail> {
     let app = fetch_app(state, id).await?;
     let domains = sqlx::query_as::<_, Domain>(
-        "SELECT id, hostname, force_https, created_at FROM domains WHERE app_id = ? ORDER BY hostname",
+        "SELECT id, hostname, force_https, redirect_to, created_at FROM domains \
+         WHERE app_id = ? ORDER BY hostname",
     )
     .bind(id)
     .fetch_all(&state.db)
@@ -645,6 +647,22 @@ struct DomainInput {
     hostname: String,
     #[serde(default = "yes")]
     force_https: bool,
+    /// 301-redirect to this hostname of the same app instead of serving it.
+    #[serde(default)]
+    redirect_to: Option<String>,
+}
+
+/// A validated domain, ready to store.
+struct DomainRow {
+    hostname: String,
+    force_https: bool,
+    redirect_to: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BasicAuthInput {
+    username: String,
+    password: String,
 }
 
 #[derive(Deserialize)]
@@ -691,6 +709,9 @@ struct UpdateApp {
     /// git apps only.
     #[serde(default, deserialize_with = "present")]
     release_command: Option<Option<String>>,
+    /// Require a username and password on every public hostname; `null` removes it.
+    #[serde(default, deserialize_with = "present")]
+    basic_auth: Option<Option<BasicAuthInput>>,
 }
 
 #[derive(Serialize)]
@@ -831,7 +852,22 @@ async fn update(
         }
     }
     let domains = match &req.domains {
-        Some(list) => Some(normalize_domains(&state, &app, list).await?),
+        Some(list) => {
+            let name = rename.as_deref().unwrap_or(&app.name);
+            Some(normalize_domains(&state, &app.id, name, list).await?)
+        }
+        None => None,
+    };
+    let basic_auth = match &req.basic_auth {
+        Some(Some(input)) => {
+            let username = input.username.trim().to_string();
+            validate::basic_auth(&username, &input.password)?;
+            Some(Some((
+                username,
+                hash_basic_auth(input.password.clone()).await?,
+            )))
+        }
+        Some(None) => Some(None),
         None => None,
     };
     if let Some(volumes) = &req.volumes {
@@ -881,6 +917,15 @@ async fn update(
     if let Some(secs) = req.health_timeout_secs {
         sqlx::query("UPDATE apps SET health_timeout_secs = ? WHERE id = ?")
             .bind(secs)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if let Some(auth) = &basic_auth {
+        let (user, hash) = auth.clone().unzip();
+        sqlx::query("UPDATE apps SET basic_auth_user = ?, basic_auth_hash = ? WHERE id = ?")
+            .bind(user)
+            .bind(hash)
             .bind(&id)
             .execute(&mut *tx)
             .await?;
@@ -974,16 +1019,29 @@ async fn update(
             .bind(&id)
             .execute(&mut *tx)
             .await?;
-        for (hostname, force_https) in domains {
+        for d in domains {
             sqlx::query(
-                "INSERT INTO domains (id, app_id, hostname, force_https) VALUES (?, ?, ?, ?)",
+                "INSERT INTO domains (id, app_id, hostname, force_https, redirect_to) \
+                 VALUES (?, ?, ?, ?, ?)",
             )
             .bind(new_id())
             .bind(&id)
-            .bind(hostname)
-            .bind(force_https)
+            .bind(&d.hostname)
+            .bind(d.force_https)
+            .bind(&d.redirect_to)
             .execute(&mut *tx)
             .await?;
+        }
+    } else if let Some(name) = &rename {
+        // Domains that redirect to the default domain follow it to its new name.
+        let names = PublicNames::load(&state.db).await?;
+        if let (Some(old), Some(new)) = (names.candidate(&app.name), names.candidate(name)) {
+            sqlx::query("UPDATE domains SET redirect_to = ? WHERE app_id = ? AND redirect_to = ?")
+                .bind(new)
+                .bind(&id)
+                .bind(old)
+                .execute(&mut *tx)
+                .await?;
         }
     }
 
@@ -1004,7 +1062,7 @@ async fn update(
     }
     tx.commit().await?;
 
-    if (rename.is_some() || domains.is_some() || req.exposed.is_some())
+    if (rename.is_some() || domains.is_some() || req.exposed.is_some() || basic_auth.is_some())
         && app.active_deployment_id.is_some()
     {
         routing::sync_node(&state, &app.node_id).await?;
@@ -1041,13 +1099,14 @@ async fn update(
 
 async fn normalize_domains(
     state: &AppState,
-    app: &App,
+    app_id: &str,
+    app_name: &str,
     list: &[DomainInput],
-) -> AppResult<Vec<(String, bool)>> {
+) -> AppResult<Vec<DomainRow>> {
     let panel = routing::panel_domain(&state.db).await?;
     let names = PublicNames::load(&state.db).await?;
     let others: Vec<String> = sqlx::query_scalar("SELECT name FROM apps WHERE id != ?")
-        .bind(&app.id)
+        .bind(app_id)
         .fetch_all(&state.db)
         .await?;
     let mut seen = HashSet::new();
@@ -1071,9 +1130,45 @@ async fn normalize_domains(
         if !seen.insert(hostname.clone()) {
             return Err(AppError::validation(format!("duplicate domain {hostname}")));
         }
-        out.push((hostname, d.force_https));
+        let redirect_to = d
+            .redirect_to
+            .as_deref()
+            .map(|t| t.trim().to_ascii_lowercase())
+            .filter(|t| !t.is_empty());
+        out.push(DomainRow {
+            hostname,
+            force_https: d.force_https,
+            redirect_to,
+        });
+    }
+    // A redirect points at a hostname this app serves itself: never another redirect,
+    // so there are no chains or loops.
+    let default = names.candidate(app_name);
+    for d in &out {
+        let Some(target) = &d.redirect_to else {
+            continue;
+        };
+        let served = default.as_deref() == Some(target.as_str())
+            || out
+                .iter()
+                .any(|o| o.hostname == *target && o.redirect_to.is_none());
+        if !served {
+            return Err(AppError::validation(format!(
+                "{} can only redirect to the default domain or a domain of this app that is not itself a redirect",
+                d.hostname
+            )));
+        }
     }
     Ok(out)
+}
+
+/// bcrypt, the only hash Caddy's basic auth accepts. Hashing is deliberately slow, so
+/// it runs off the async runtime.
+async fn hash_basic_auth(password: String) -> AppResult<String> {
+    tokio::task::spawn_blocking(move || bcrypt::hash(password, bcrypt::DEFAULT_COST))
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?
+        .map_err(|e| AppError::Internal(e.into()))
 }
 
 #[derive(Deserialize)]

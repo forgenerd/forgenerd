@@ -97,6 +97,8 @@ export interface App {
 	health_timeout_secs: number | null;
 	/** Run with /bin/sh -c before each new version takes traffic. Image and git apps only. */
 	release_command: string | null;
+	/** Username for HTTP basic auth on every public hostname; null = no password. */
+	basic_auth_user: string | null;
 	created_at: string;
 	updated_at: string;
 }
@@ -105,6 +107,8 @@ export interface Domain {
 	id: string;
 	hostname: string;
 	force_https: boolean;
+	/** Another hostname of this app that this domain 301-redirects to; null = served. */
+	redirect_to: string | null;
 	created_at: string;
 }
 
