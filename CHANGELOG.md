@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.13.0](https://github.com/forgenerd/forgenerd/compare/v0.12.0...v0.13.0) (2026-12-02)
+
+
+### Features
+
+* redirect domains and require a password on apps ([#26](https://github.com/forgenerd/forgenerd/issues/26)) ([f672159](https://github.com/forgenerd/forgenerd/commit/f672159393bfd7b3eb08f8c0bad4bdd0b9d9d5eb))
+
 ## [0.12.0](https://github.com/forgenerd/forgenerd/compare/v0.11.0...v0.12.0) (2026-12-01)
 
 
