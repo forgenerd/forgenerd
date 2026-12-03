@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.17.0](https://github.com/forgenerd/forgenerd/compare/v0.16.0...v0.17.0) (2026-12-03)
+
+
+### Features
+
+* add a deploy hook for CI ([#37](https://github.com/forgenerd/forgenerd/issues/37)) ([1bf1e06](https://github.com/forgenerd/forgenerd/commit/1bf1e0675c3a64da15463ba96b3c09d09bfc2bfd))
+* pass chosen environment variables to git builds ([#35](https://github.com/forgenerd/forgenerd/issues/35)) ([81d7420](https://github.com/forgenerd/forgenerd/commit/81d7420b5669b369eca8672ef69eea4a5309c7a8))
+* rotate an app's webhook secret ([#38](https://github.com/forgenerd/forgenerd/issues/38)) ([431bc81](https://github.com/forgenerd/forgenerd/commit/431bc81c72586c0ff7bbc411ba431d47564b8421))
+
 ## [0.16.0](https://github.com/forgenerd/forgenerd/compare/v0.15.0...v0.16.0) (2026-12-03)
 
 
