@@ -341,3 +341,166 @@ async fn failed_runs_are_notified() {
             .contains("scheduled job `./bin/digest` of app `web` failed")
     );
 }
+
+async fn wait_command(t: &TestApp, auth: &str, id: &str) -> Value {
+    for _ in 0..200 {
+        let run = t
+            .get(&format!("/api/v1/commands/{id}"), Some(auth))
+            .await
+            .json();
+        if run["status"] != "running" {
+            return run;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("command did not finish");
+}
+
+#[tokio::test]
+async fn one_off_commands_run_in_the_active_image() {
+    let f = fixture().await;
+    let (t, auth) = (&f.t, &f.auth);
+    let stack = "services:\n  a:\n    image: x\n";
+    let compose = t
+        .post(
+            "/api/v1/apps",
+            json!({"project_id": f.pid, "name": "stack", "deploy_type": "compose", "compose_yaml": stack}),
+            Some(auth),
+        )
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for (body, status, why) in [
+        (
+            json!({"app_id": f.app, "command": " "}),
+            StatusCode::BAD_REQUEST,
+            "empty",
+        ),
+        (
+            json!({"app_id": f.app, "command": "a\u{0}b"}),
+            StatusCode::BAD_REQUEST,
+            "NUL",
+        ),
+        (
+            json!({"app_id": "nope", "command": "true"}),
+            StatusCode::BAD_REQUEST,
+            "no app",
+        ),
+        (
+            json!({"app_id": compose, "command": "true"}),
+            StatusCode::BAD_REQUEST,
+            "compose",
+        ),
+        // Refused up front rather than recorded as a failed run.
+        (
+            json!({"app_id": f.app, "command": "true"}),
+            StatusCode::CONFLICT,
+            "not deployed",
+        ),
+    ] {
+        let res = t.post("/api/v1/commands", body, Some(auth)).await;
+        assert_eq!(res.status, status, "{why}: {}", res.text());
+    }
+    assert_eq!(
+        t.post(
+            "/api/v1/commands",
+            json!({"app_id": f.app, "command": "true"}),
+            None
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    deploy(&f).await;
+    t.fake.releases.lock().unwrap().clear();
+    let res = t
+        .post(
+            "/api/v1/commands",
+            json!({"app_id": f.app, "command": " rails db:seed "}),
+            Some(auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    let id = res.json()["id"].as_str().unwrap().to_string();
+    let run = wait_command(t, auth, &id).await;
+    assert_eq!(run["status"], "succeeded", "{run}");
+    assert_eq!(run["command"], "rails db:seed");
+    assert_eq!(run["output"], "fake release rails db:seed");
+    assert!(run["finished_at"].is_string());
+
+    // Labelled with the run, with the app's image, env and volumes.
+    let releases = t.fake.releases.lock().unwrap().clone();
+    assert_eq!(releases, vec![(id.clone(), "rails db:seed".to_string())]);
+    let spec = t
+        .fake
+        .command_specs
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_eq!(spec.image, "nginx");
+    assert_eq!(spec.env.get("GREETING").map(String::as_str), Some("hi"));
+    assert_eq!(spec.volumes[0].mount_path, "/data");
+
+    t.fake.release_fails.store(true, Ordering::SeqCst);
+    let failed = t
+        .post(
+            "/api/v1/commands",
+            json!({"app_id": f.app, "command": "false"}),
+            Some(auth),
+        )
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let run = wait_command(t, auth, &failed).await;
+    assert_eq!(run["status"], "failed");
+    assert!(
+        run["error"]
+            .as_str()
+            .unwrap()
+            .contains("exited with code 1")
+    );
+
+    let list = t
+        .get(&format!("/api/v1/commands?app_id={}", f.app), Some(auth))
+        .await
+        .json();
+    let ids: Vec<&str> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![failed.as_str(), id.as_str()]);
+
+    // Deleting the app removes its command history.
+    t.delete(&format!("/api/v1/apps/{}", f.app), auth).await;
+    assert_eq!(
+        t.get(&format!("/api/v1/commands/{id}"), Some(auth))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn interrupted_commands_are_marked_failed() {
+    let f = fixture().await;
+    sqlx::query(
+        "INSERT INTO command_runs (id, app_id, command, status) VALUES ('r1', ?, 'x', 'running')",
+    )
+    .bind(&f.app)
+    .execute(&f.t.state.db)
+    .await
+    .unwrap();
+    assert_eq!(jobs::fail_interrupted(&f.t.state.db).await.unwrap(), 1);
+    let run = f.t.get("/api/v1/commands/r1", Some(&f.auth)).await.json();
+    assert_eq!(run["status"], "failed");
+    assert_eq!(run["error"], "interrupted by a restart");
+}

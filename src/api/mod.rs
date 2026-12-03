@@ -104,6 +104,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/s3-targets", backups::s3_routes())
         .nest("/backups", backups::backup_routes())
         .nest("/jobs", jobs::routes())
+        .nest("/commands", jobs::command_routes())
         .fallback(|| async { AppError::NotFound });
 
     Router::new()

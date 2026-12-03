@@ -28,7 +28,7 @@ account to sign up for and no cloud service in the loop.
 | **Networking** | Automatic HTTPS for custom domains and `<app>.<your-domain>`, `www` redirects, optional password protection, plus a private network where apps reach each other by name |
 | **Blueprints** | One-click databases and apps (Postgres, Redis, n8n, Uptime Kuma, WordPress and more) from the [blueprints catalog](https://github.com/forgenerd/blueprints), updated without a forgenerd release |
 | **Backups** | Scheduled backups to S3 (AWS, Cloudflare R2, Backblaze B2, MinIO) with retention and one-click restore, including the panel itself |
-| **Scheduled jobs** | Cron commands that run in a throwaway container from the app's image, with run history and failure alerts |
+| **Commands and jobs** | One-off and cron commands that run in a throwaway container from the app's image, with output history and failure alerts for jobs |
 | **Self-healing** | Crashed or unresponsive apps are restarted, with alerts on Discord, Slack, Telegram or any webhook |
 | **Security** | Secrets encrypted at rest, a strict Compose policy, no host ports published by apps and rate-limited logins |
 | **API** | Everything in the panel is also available as a REST API with API tokens |

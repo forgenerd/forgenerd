@@ -85,10 +85,15 @@ or runs longer than the health check timeout, the deploy fails and the current v
 keeps serving. Rollbacks and self-healing restarts don't run it again. The image needs
 `/bin/sh`, and its own entrypoint is skipped.
 
-### Scheduled jobs
+### Commands and scheduled jobs
 
-To run a command on a schedule, for example `npm run cleanup` every night, add it on the
-app's **Jobs** tab (image and git apps). Each run works like a release command: a
+To run a command once, for example `npm run migrate` or a seed script, enter it under
+**Run a command** on the app's **Commands** tab (image and git apps, once deployed). It
+runs in the background; its status, duration and last 100 lines of output appear below,
+and the newest 50 commands are kept per app.
+
+To run a command on a schedule, for example `npm run cleanup` every night, add it under
+**Scheduled jobs** on the same tab. Commands and job runs work like a release command: a
 throwaway container from the app's current image runs it with `/bin/sh -c`, with the
 app's environment, volumes, network and resource limits. Schedules are 5-field cron in
 UTC, and **Run now** starts a run immediately.

@@ -1,5 +1,6 @@
-//! Scheduled jobs: a command run on a cron schedule in a one-off container from the
-//! app's active image, with the app's env, volumes and limits (like a release command).
+//! Commands run in a one-off container from an app's active image, with the app's env,
+//! volumes and limits (like a release command): scheduled jobs on a cron schedule, and
+//! one-off commands started on demand.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -136,25 +137,8 @@ pub async fn start_detached(state: &AppState, job_id: &str) -> AppResult<String>
 }
 
 async fn run(state: &AppState, job: &Job, run_id: &str) {
-    let (tx, mut rx) = mpsc::channel::<String>(256);
-    let collector = tokio::spawn(async move {
-        let mut tail = VecDeque::with_capacity(OUTPUT_LINES);
-        while let Some(line) = rx.recv().await {
-            if tail.len() == OUTPUT_LINES {
-                tail.pop_front();
-            }
-            tail.push_back(line.chars().take(OUTPUT_LINE_CHARS).collect::<String>());
-        }
-        Vec::from(tail).join("\n")
-    });
-    let result = execute(state, job, run_id, tx).await;
-    let output = collector.await.unwrap_or_default();
-    let output = (!output.is_empty()).then_some(output);
-
-    let (status, error) = match &result {
-        Ok(()) => ("succeeded", None),
-        Err(err) => ("failed", Some(err.to_string())),
-    };
+    let (result, output) = run_in_image(state, &job.app_id, run_id, &job.command).await;
+    let (status, error) = outcome(&result);
     let recorded = sqlx::query(
         "UPDATE job_runs SET status = ?, output = ?, error = ?, finished_at = CURRENT_TIMESTAMP \
          WHERE id = ?",
@@ -206,10 +190,42 @@ async fn run(state: &AppState, job: &Job, run_id: &str) {
     );
 }
 
+fn outcome(result: &AppResult<()>) -> (&'static str, Option<String>) {
+    match result {
+        Ok(()) => ("succeeded", None),
+        Err(err) => ("failed", Some(err.to_string())),
+    }
+}
+
+/// Run `command` in a one-off container from the app's active image; returns the result
+/// and the last lines of its output.
+async fn run_in_image(
+    state: &AppState,
+    app_id: &str,
+    run_id: &str,
+    command: &str,
+) -> (AppResult<()>, Option<String>) {
+    let (tx, mut rx) = mpsc::channel::<String>(256);
+    let collector = tokio::spawn(async move {
+        let mut tail = VecDeque::with_capacity(OUTPUT_LINES);
+        while let Some(line) = rx.recv().await {
+            if tail.len() == OUTPUT_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(line.chars().take(OUTPUT_LINE_CHARS).collect::<String>());
+        }
+        Vec::from(tail).join("\n")
+    });
+    let result = execute(state, app_id, run_id, command, tx).await;
+    let output = collector.await.unwrap_or_default();
+    (result, (!output.is_empty()).then_some(output))
+}
+
 async fn execute(
     state: &AppState,
-    job: &Job,
+    app_id: &str,
     run_id: &str,
+    command: &str,
     log_tx: mpsc::Sender<String>,
 ) -> AppResult<()> {
     let app = sqlx::query_as::<_, App>(concat!(
@@ -217,7 +233,7 @@ async fn execute(
         crate::app_columns!(),
         " FROM apps WHERE id = ?"
     ))
-    .bind(&job.app_id)
+    .bind(app_id)
     .fetch_optional(&state.db)
     .await?
     .ok_or(AppError::NotFound)?;
@@ -235,17 +251,85 @@ async fn execute(
     state
         .registry
         .get(&app.node_id)?
-        .run_command(&spec, &job.command, TIMEOUT, log_tx)
+        .run_command(&spec, command, TIMEOUT, log_tx)
         .await
 }
 
-/// Runs interrupted by a restart can never finish; mark them failed.
+/// Start a one-off command in the app's active image in the background; returns the run
+/// id. Only image and git apps that have been deployed can run commands.
+pub async fn start_command(state: &AppState, app_id: &str, command: &str) -> AppResult<String> {
+    let app: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT deploy_type, active_deployment_id FROM apps WHERE id = ?")
+            .bind(app_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let (deploy_type, active) = app.ok_or_else(|| AppError::validation("app_id does not exist"))?;
+    if deploy_type == "compose" {
+        return Err(AppError::validation("commands apply to image and git apps"));
+    }
+    if active.is_none() {
+        return Err(AppError::Conflict(
+            "the app has not been deployed yet".into(),
+        ));
+    }
+    let run_id = new_id();
+    sqlx::query(
+        "INSERT INTO command_runs (id, app_id, command, status) VALUES (?, ?, ?, 'running')",
+    )
+    .bind(&run_id)
+    .bind(app_id)
+    .bind(command)
+    .execute(&state.db)
+    .await?;
+    let state = state.clone();
+    let (app_id, command, id) = (app_id.to_string(), command.to_string(), run_id.clone());
+    tokio::spawn(async move {
+        let (result, output) = run_in_image(&state, &app_id, &id, &command).await;
+        let (status, error) = outcome(&result);
+        match &error {
+            Some(error) => tracing::warn!(app = %app_id, %error, "command failed"),
+            None => tracing::info!(app = %app_id, "command succeeded"),
+        }
+        let recorded = sqlx::query(
+            "UPDATE command_runs SET status = ?, output = ?, error = ?, \
+             finished_at = CURRENT_TIMESTAMP WHERE id = ?",
+        )
+        .bind(status)
+        .bind(&output)
+        .bind(&error)
+        .bind(&id)
+        .execute(&state.db)
+        .await;
+        if let Err(err) = recorded {
+            tracing::error!(error = %err, "recording command run");
+        }
+        let pruned = sqlx::query(
+            "DELETE FROM command_runs WHERE app_id = ? AND status != 'running' AND id NOT IN \
+             (SELECT id FROM command_runs WHERE app_id = ? \
+              ORDER BY started_at DESC, id DESC LIMIT ?)",
+        )
+        .bind(&app_id)
+        .bind(&app_id)
+        .bind(KEEP_RUNS)
+        .execute(&state.db)
+        .await;
+        if let Err(err) = pruned {
+            tracing::warn!(error = %err, "pruning command runs");
+        }
+    });
+    Ok(run_id)
+}
+
+/// Job and command runs interrupted by a restart can never finish; mark them failed.
 pub async fn fail_interrupted(db: &SqlitePool) -> sqlx::Result<u64> {
-    Ok(sqlx::query(
+    let mut count = 0;
+    for query in [
         "UPDATE job_runs SET status = 'failed', error = 'interrupted by a restart', \
          finished_at = CURRENT_TIMESTAMP WHERE status = 'running'",
-    )
-    .execute(db)
-    .await?
-    .rows_affected())
+        "UPDATE command_runs SET status = 'failed', error = 'interrupted by a restart', \
+         finished_at = CURRENT_TIMESTAMP WHERE status = 'running'",
+    ] {
+        count += sqlx::query(query).execute(db).await?.rows_affected();
+    }
+    Ok(count)
 }
