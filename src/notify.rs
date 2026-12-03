@@ -12,6 +12,8 @@ pub const KINDS: [&str; 4] = ["discord", "slack", "telegram", "generic"];
 pub const STATUS_CHANGED: &str = "app.status_changed";
 pub const BACKUP_FAILED: &str = "backup.failed";
 pub const JOB_FAILED: &str = "job.failed";
+/// A build, release command or health check failed; `from` names the version.
+pub const DEPLOY_FAILED: &str = "deploy.failed";
 /// The server is running out of disk space; not tied to an app.
 pub const DISK_LOW: &str = "system.disk_low";
 /// Sent from the panel to check a target's setup.
@@ -22,7 +24,8 @@ const TELEGRAM_DETAIL_CHARS: usize = 3500;
 
 #[derive(Debug, Clone)]
 pub struct Event {
-    /// `app.status_changed`, `backup.failed`, `job.failed`, `system.disk_low` or `test`.
+    /// `app.status_changed`, `deploy.failed`, `backup.failed`, `job.failed`,
+    /// `system.disk_low` or `test`.
     pub kind: &'static str,
     pub app_id: String,
     pub app_name: String,
@@ -41,6 +44,10 @@ impl Event {
             JOB_FAILED => format!(
                 "forgenerd: scheduled job `{}` of app `{}` failed: {}",
                 self.from, self.app_name, self.detail
+            ),
+            DEPLOY_FAILED => format!(
+                "forgenerd: deploy of app `{}` ({}) failed: {}",
+                self.app_name, self.from, self.detail
             ),
             DISK_LOW => format!("forgenerd: low disk space: {}", self.detail),
             TEST => "forgenerd: test notification; this target is set up correctly".into(),
@@ -73,6 +80,10 @@ impl Event {
             }
             BACKUP_FAILED => format!(
                 "🔴 Backup of <b>{app}</b> failed\n{detail}\n<i>{} · forgenerd</i>",
+                html_escape(&self.from)
+            ),
+            DEPLOY_FAILED => format!(
+                "🔴 Deploy of <b>{app}</b> failed\n{detail}\n<i>{} · forgenerd</i>",
                 html_escape(&self.from)
             ),
             DISK_LOW => format!("🟠 <b>Low disk space</b>\n{detail}\n<i>forgenerd</i>"),
@@ -227,5 +238,16 @@ mod tests {
         };
         assert!(long.telegram_html().chars().count() < 4096);
         assert_eq!(payload("generic", &e)["to"], "unhealthy");
+        let deploy = Event {
+            kind: DEPLOY_FAILED,
+            from: "abc1234".into(),
+            to: "running".into(),
+            detail: "health check timed out".into(),
+            ..e.clone()
+        };
+        assert_eq!(
+            deploy.telegram_html(),
+            "🔴 Deploy of <b>web</b> failed\nHealth check timed out\n<i>abc1234 · forgenerd</i>"
+        );
     }
 }

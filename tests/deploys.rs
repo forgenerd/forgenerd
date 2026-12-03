@@ -1003,3 +1003,48 @@ async fn release_command_gates_new_versions_only() {
     deploy(&t, &auth, &app).await;
     assert_eq!(t.fake.releases.lock().unwrap().len(), releases);
 }
+
+#[tokio::test]
+async fn failed_deploys_are_notified() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let (url, received) = notification_sink().await;
+    t.post(
+        "/api/v1/notifications",
+        json!({"kind": "generic", "url": url}),
+        Some(&auth),
+    )
+    .await;
+    let app_id = git_app(&t, &auth).await;
+
+    // A first deploy that fails leaves nothing serving.
+    t.fake.set_unhealthy(true);
+    assert_eq!(deploy(&t, &auth, &app_id).await["status"], "failed");
+    let events = wait_for(&received, 1).await;
+    assert_eq!(events[0]["event"], "deploy.failed");
+    assert_eq!(events[0]["app"], "api");
+    assert_eq!(events[0]["from"], "abc123");
+    assert_eq!(events[0]["to"], "failed");
+    let message = events[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("deploy of app `api` (abc123) failed"),
+        "{message}"
+    );
+    assert!(!message.contains("still serving"), "{message}");
+
+    // A healthy deploy sends nothing; a later failure says the old version still serves.
+    t.fake.set_unhealthy(false);
+    assert_eq!(deploy(&t, &auth, &app_id).await["status"], "healthy");
+    t.fake.set_unhealthy(true);
+    assert_eq!(deploy(&t, &auth, &app_id).await["status"], "failed");
+    let events = wait_for(&received, 2).await;
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert_eq!(events[1]["event"], "deploy.failed");
+    assert_eq!(events[1]["to"], "running");
+    assert!(
+        events[1]["detail"]
+            .as_str()
+            .unwrap()
+            .ends_with("; the previous version is still serving")
+    );
+}
