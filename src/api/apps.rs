@@ -407,6 +407,13 @@ async fn configure_deployment(
         "git" => validate::build_dir(req.build_dir.as_deref().unwrap_or_default())?,
         _ => None,
     };
+    // Keep the app's webhook secret across method changes: git hosts and CI jobs are
+    // configured with it.
+    let existing_secret: Option<String> =
+        sqlx::query_scalar("SELECT webhook_secret_enc FROM apps WHERE id = ?")
+            .bind(&id)
+            .fetch_one(&state.db)
+            .await?;
     let (repo, branch, method, credential_enc, webhook_secret_enc) = if target == "git" {
         let repo = req
             .git_repo_url
@@ -449,16 +456,7 @@ async fn configure_deployment(
             }
             None => None,
         };
-        // Keep the secret of an app that is already git: git hosts are configured with it.
-        let existing: Option<String> = if app.deploy_type == "git" {
-            sqlx::query_scalar("SELECT webhook_secret_enc FROM apps WHERE id = ?")
-                .bind(&id)
-                .fetch_one(&state.db)
-                .await?
-        } else {
-            None
-        };
-        let webhook_secret_enc = match existing {
+        let webhook_secret_enc = match existing_secret {
             Some(enc) => enc,
             None => state.cipher.encrypt(
                 &crate::auth::new_token(),
@@ -473,7 +471,7 @@ async fn configure_deployment(
             Some(webhook_secret_enc),
         )
     } else {
-        (None, None, None, None, None)
+        (None, None, None, None, existing_secret)
     };
 
     let (compose_yaml, compose_service) = if target == "compose" {
@@ -1376,31 +1374,49 @@ async fn control(
 
 #[derive(Serialize)]
 struct WebhookInfo {
-    /// Append to the panel's public URL, e.g. `https://panel.example.com/webhooks/git/<id>`.
-    path: String,
+    /// Git apps: the push webhook, appended to the panel's public URL, e.g.
+    /// `https://panel.example.com/webhooks/git/<id>`.
+    path: Option<String>,
+    /// Deploy hook for CI: `POST` with `Authorization: Bearer <secret>`.
+    deploy_path: String,
     secret: String,
     branch: Option<String>,
 }
 
-/// Secret for configuring the git provider's push webhook (GitHub/Gitea: HMAC-SHA256
-/// "secret"; GitLab: "secret token").
+/// The app's webhook secret: the git push webhook's secret (GitHub/Gitea: HMAC-SHA256
+/// "secret"; GitLab: "secret token") and the deploy hook's bearer token. Apps created
+/// before deploy hooks existed get a secret on first request.
 async fn webhook_info(
     _: AuthUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<Json<WebhookInfo>> {
     let app = fetch_app(&state, &id).await?;
-    let enc: Option<String> =
-        sqlx::query_scalar("SELECT webhook_secret_enc FROM apps WHERE id = ?")
-            .bind(&id)
-            .fetch_one(&state.db)
-            .await?;
-    let enc = enc.ok_or_else(|| AppError::validation("only git apps have a deploy webhook"))?;
+    if app.deploy_type == "draft" {
+        return Err(AppError::validation("choose a deployment method first"));
+    }
+    let new = state.cipher.encrypt(
+        &crate::auth::new_token(),
+        &aad("apps", &id, "webhook_secret_enc"),
+    )?;
+    // Only fills a missing secret, so concurrent requests agree on one.
+    sqlx::query(
+        "UPDATE apps SET webhook_secret_enc = ? WHERE id = ? AND webhook_secret_enc IS NULL",
+    )
+    .bind(new)
+    .bind(&id)
+    .execute(&state.db)
+    .await?;
+    let enc: String = sqlx::query_scalar("SELECT webhook_secret_enc FROM apps WHERE id = ?")
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await?;
     let secret = state
         .cipher
         .decrypt(&enc, &aad("apps", &id, "webhook_secret_enc"))?;
     Ok(Json(WebhookInfo {
-        path: format!("/webhooks/git/{id}"),
+        path: (app.deploy_type == "git").then(|| format!("/webhooks/git/{id}")),
+        deploy_path: format!("/webhooks/deploy/{id}"),
         secret,
         branch: app.git_branch,
     }))

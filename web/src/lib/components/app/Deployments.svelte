@@ -118,17 +118,24 @@
 		}
 	}
 
-	let hook = $state<{ path: string; secret: string; branch: string | null } | null>(null);
+	type Hook = { path: string | null; deploy_path: string; secret: string; branch: string | null };
+	let hook = $state<Hook | null>(null);
+	// The deployment method the hook was loaded for: switching to or from git changes it.
+	let hookFor = $state('');
 	let panelDomain = $state<string | null>(null);
 	let reveal = $state(false);
 	$effect(() => {
-		if (app.deploy_type === 'git' && !hook) {
-			get<{ path: string; secret: string; branch: string | null }>(`/apps/${app.id}/webhook`).then((h) => (hook = h)).catch(() => {});
-			get<Settings>('/settings').then((s) => (panelDomain = s.panel_domain)).catch(() => {});
-		}
+		const type = app.deploy_type;
+		if (type === 'draft' || hookFor === type) return;
+		hookFor = type;
+		get<Hook>(`/apps/${app.id}/webhook`).then((h) => (hook = h)).catch(() => {});
+		get<Settings>('/settings').then((s) => (panelDomain = s.panel_domain)).catch(() => {});
 	});
-	// Git hosts must reach the panel from the internet: prefer the public panel domain.
-	const hookUrl = $derived(hook ? `${panelDomain ? `https://${panelDomain}` : location.origin}${hook.path}` : '');
+	// Git hosts and CI must reach the panel from the internet: prefer the public panel domain.
+	const origin = $derived(panelDomain ? `https://${panelDomain}` : location.origin);
+	const hookUrl = $derived(hook?.path ? origin + hook.path : '');
+	const deployUrl = $derived(hook ? origin + hook.deploy_path : '');
+	const curl = $derived(`curl -fsS -X POST -H "Authorization: Bearer $FORGENERD_DEPLOY_SECRET" ${deployUrl}`);
 	const reachable = $derived(!!panelDomain || !/^(localhost|127\.|\[::1\])/.test(location.hostname));
 
 	const canRollback = (d: Deployment) =>
@@ -359,32 +366,41 @@
 			</button>
 		</div>
 	</form>
-	{#if app.deploy_type === 'git' && hook}
+	{#if hook && app.deploy_type !== 'draft'}
 		<div class="border-t border-line p-5">
-			<h2 class="text-[14px] font-semibold">Deploy on push</h2>
-			<p class="mt-1 text-[13px] text-muted">Pushes to <code>{hook.branch}</code> deploy automatically.</p>
+			<h2 class="text-[14px] font-semibold">{app.deploy_type === 'git' ? 'Deploy on push' : 'Deploy from CI'}</h2>
+			{#if app.deploy_type === 'git'}<p class="mt-1 text-[13px] text-muted">Pushes to <code>{hook.branch}</code> deploy automatically.</p>{/if}
 			{#if !reachable}
 				<p class="mt-3 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[13px]">
-					<span class="font-medium text-warn">Your git host can't reach this URL.</span>
+					<span class="font-medium text-warn">{app.deploy_type === 'git' ? "Your git host can't reach this URL." : "CI can't reach this URL."}</span>
 					<a class="link" href="/settings">Set a panel domain</a>
 				</p>
 			{/if}
 			<div class="mt-3 grid gap-3 lg:grid-cols-2">
-				<div>
-					<span class="label">Payload URL</span>
-					<div class="flex items-center gap-1">
-						<code class="input flex items-center overflow-x-auto whitespace-nowrap">{hookUrl}</code>
-						<Copy value={hookUrl} label="Copy payload URL" />
+				{#if hookUrl}
+					<div>
+						<span class="label">Payload URL</span>
+						<div class="flex items-center gap-1">
+							<code class="input flex items-center overflow-x-auto whitespace-nowrap">{hookUrl}</code>
+							<Copy value={hookUrl} label="Copy payload URL" />
+						</div>
 					</div>
-				</div>
+				{/if}
 				<div>
-					<span class="label">Secret <span class="font-normal">(GitHub/Gitea secret, GitLab secret token)</span></span>
+					<span class="label">Secret {#if app.deploy_type === 'git'}<span class="font-normal">(GitHub/Gitea secret, GitLab secret token)</span>{/if}</span>
 					<div class="flex items-center gap-1">
 						<code class="input flex items-center overflow-x-auto whitespace-nowrap">{reveal ? hook.secret : '•'.repeat(24)}</code>
 						<button class="btn btn-ghost btn-sm" onclick={() => (reveal = !reveal)} aria-label={reveal ? 'Hide secret' : 'Show secret'}>
 							{#if reveal}<Icon name="visibility_off" size={17} />{:else}<Icon name="visibility" size={17} />{/if}
 						</button>
 						<Copy value={hook.secret} label="Copy secret" />
+					</div>
+				</div>
+				<div class="lg:col-span-2">
+					<span class="label">Deploy from CI <span class="font-normal">(secret in <code>FORGENERD_DEPLOY_SECRET</code>)</span></span>
+					<div class="flex items-center gap-1">
+						<code class="input flex items-center overflow-x-auto whitespace-nowrap">{curl}</code>
+						<Copy value={curl} label="Copy deploy command" />
 					</div>
 				</div>
 			</div>

@@ -90,7 +90,22 @@ change the build tools themselves (`PATH`, `HOME`, proxies, and `DOCKER_*`, `BUI
 `RAILPACK_*` and similar) can't be passed.
 
 For push-to-deploy, copy the webhook URL and secret from the app's **Deployments** tab
-into your git host. Pushes to the configured branch trigger a deploy. A deploy or
+into your git host. Pushes to the configured branch trigger a deploy.
+
+To deploy from CI, for example after a workflow pushes a new image, use the app's deploy
+hook (image, git and compose apps). The **Deployments** tab shows a command to copy:
+
+```yaml
+# GitHub Actions, after pushing the image. Store the app's secret as a repository
+# secret named FORGENERD_DEPLOY_SECRET.
+- run: curl -fsS -X POST -H "Authorization: Bearer $FORGENERD_DEPLOY_SECRET" https://panel.example.com/webhooks/deploy/<app-id>
+  env:
+    FORGENERD_DEPLOY_SECRET: ${{ secrets.FORGENERD_DEPLOY_SECRET }}
+```
+
+The secret can only deploy that app, so it is safer to hand to CI than an API token,
+which can do anything in the panel. The panel must be reachable from CI, usually
+through a panel domain. An app keeps its secret when its deployment method changes. A deploy or
 rollback that fails sends a `deploy.failed` notification naming the commit (or image)
 and the error, and says whether the previous version is still serving.
 

@@ -504,6 +504,93 @@ async fn webhook(t: &TestApp, app_id: &str, headers: &[(&str, &str)], body: &str
         .await
 }
 
+async fn deploy_hook(t: &TestApp, app_id: &str, authorization: Option<&str>) -> Resp {
+    let mut req = axum::http::Request::post(format!("/webhooks/deploy/{app_id}"));
+    if let Some(value) = authorization {
+        req = req.header("authorization", value);
+    }
+    t.send(req.body(axum::body::Body::empty()).unwrap()).await
+}
+
+#[tokio::test]
+async fn deploy_hooks_let_ci_deploy_one_app() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let pid = project(&t, &auth).await;
+    let create = |body: Value| {
+        let t = &t;
+        let auth = &auth;
+        async move {
+            let res = t.post("/api/v1/apps", body, Some(auth)).await;
+            assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+            res.json()["id"].as_str().unwrap().to_string()
+        }
+    };
+    let app_id = create(
+        json!({"project_id": pid, "name": "web", "deploy_type": "image", "image_name": "nginx"}),
+    )
+    .await;
+    let info = t
+        .get(&format!("/api/v1/apps/{app_id}/webhook"), Some(&auth))
+        .await
+        .json();
+    assert_eq!(info["path"], Value::Null);
+    assert_eq!(info["deploy_path"], format!("/webhooks/deploy/{app_id}"));
+    let secret = info["secret"].as_str().unwrap().to_string();
+    // The secret is created once and kept.
+    let again = t
+        .get(&format!("/api/v1/apps/{app_id}/webhook"), Some(&auth))
+        .await
+        .json();
+    assert_eq!(again["secret"], secret.as_str());
+
+    let bearer = format!("Bearer {secret}");
+    for (id, authorization, why) in [
+        (app_id.as_str(), None, "no token"),
+        (app_id.as_str(), Some("Bearer wrong"), "wrong token"),
+        (app_id.as_str(), Some(secret.as_str()), "no scheme"),
+        ("no-such-app", Some(bearer.as_str()), "unknown app"),
+    ] {
+        assert_eq!(
+            deploy_hook(&t, id, authorization).await.status,
+            StatusCode::NOT_FOUND,
+            "{why}"
+        );
+    }
+    assert!(t.deployment_ids(&app_id).await.is_empty());
+    // The deploy hook is not a git push webhook.
+    assert_eq!(
+        webhook(&t, &app_id, &[("x-gitlab-token", &secret)], "{}")
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+
+    let res = deploy_hook(&t, &app_id, Some(&bearer)).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    let dep = res.json()["deployment_id"].as_str().unwrap().to_string();
+    assert_eq!(t.wait_deployment(&dep, &auth).await["status"], "healthy");
+
+    // Changing the deployment method keeps the secret CI is configured with.
+    let res = t
+        .post(
+            &format!("/api/v1/apps/{app_id}/deployment"),
+            json!({"deploy_type": "compose", "compose_yaml": "services:\n  web:\n    image: nginx\n"}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let res = deploy_hook(&t, &app_id, Some(&bearer)).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+
+    // Draft apps have nothing to deploy.
+    let draft = create(json!({"project_id": pid, "name": "draft"})).await;
+    let res = t
+        .get(&format!("/api/v1/apps/{draft}/webhook"), Some(&auth))
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn git_webhooks_verify_and_filter_branch() {
     let t = test_app().await;
@@ -607,7 +694,7 @@ async fn git_webhooks_verify_and_filter_branch() {
         .json();
     assert_eq!(info["secret"], secret.as_str());
 
-    // Image apps have no webhook.
+    // Image apps have a deploy hook but no git push webhook.
     let pid = t.get("/api/v1/projects", Some(&auth)).await.json()[0]["id"]
         .as_str()
         .unwrap()
@@ -623,12 +710,11 @@ async fn git_webhooks_verify_and_filter_branch() {
         .as_str()
         .unwrap()
         .to_string();
-    assert_eq!(
-        t.get(&format!("/api/v1/apps/{img}/webhook"), Some(&auth))
-            .await
-            .status,
-        StatusCode::BAD_REQUEST
-    );
+    let img_hook = t
+        .get(&format!("/api/v1/apps/{img}/webhook"), Some(&auth))
+        .await
+        .json();
+    assert_eq!(img_hook["path"], Value::Null);
     assert_eq!(
         webhook(&t, &img, &[("x-gitlab-token", &secret)], push)
             .await
