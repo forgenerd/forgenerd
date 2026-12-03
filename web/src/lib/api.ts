@@ -259,6 +259,18 @@ export interface Job {
 	last_run: JobRun | null;
 }
 
+/** A command run once on demand in the app's active image. */
+export interface CommandRun {
+	id: string;
+	app_id: string;
+	command: string;
+	status: 'running' | 'succeeded' | 'failed';
+	output: string | null;
+	error: string | null;
+	started_at: string;
+	finished_at: string | null;
+}
+
 export interface ContainerStats {
 	id: string;
 	name: string;

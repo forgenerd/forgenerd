@@ -244,7 +244,7 @@ async fn run_server() -> Result<()> {
     if interrupted > 0 {
         tracing::warn!(
             count = interrupted,
-            "marked job runs interrupted by a restart as failed"
+            "marked job and command runs interrupted by a restart as failed"
         );
     }
 
