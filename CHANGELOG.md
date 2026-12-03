@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.15.0](https://github.com/forgenerd/forgenerd/compare/v0.14.0...v0.15.0) (2026-12-03)
+
+
+### Features
+
+* notify when a deploy fails ([#31](https://github.com/forgenerd/forgenerd/issues/31)) ([11ef7d8](https://github.com/forgenerd/forgenerd/commit/11ef7d8e8c605cfcab90e57153677b9ab50bcae1))
+
 ## [0.14.0](https://github.com/forgenerd/forgenerd/compare/v0.13.0...v0.14.0) (2026-12-03)
 
 
