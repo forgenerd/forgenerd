@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.14.0](https://github.com/forgenerd/forgenerd/compare/v0.13.0...v0.14.0) (2026-12-03)
+
+
+### Features
+
+* paste a .env file into an app's environment ([#28](https://github.com/forgenerd/forgenerd/issues/28)) ([609b889](https://github.com/forgenerd/forgenerd/commit/609b889fecbce18919581b1bb2cef3f494615f69))
+* run one-off commands in an app's image ([#29](https://github.com/forgenerd/forgenerd/issues/29)) ([f7e085b](https://github.com/forgenerd/forgenerd/commit/f7e085bc0ecfb02fd1f1c5dd63fc5e40d70e7359))
+
 ## [0.13.0](https://github.com/forgenerd/forgenerd/compare/v0.12.0...v0.13.0) (2026-12-02)
 
 
