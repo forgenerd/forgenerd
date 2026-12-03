@@ -583,10 +583,52 @@ async fn deploy_hooks_let_ci_deploy_one_app() {
     let res = deploy_hook(&t, &app_id, Some(&bearer)).await;
     assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
 
+    // Rotating the secret refuses the old one on both hooks at once.
+    let res = t
+        .post(
+            &format!("/api/v1/apps/{app_id}/webhook/rotate"),
+            json!({}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let rotated = res.json()["secret"].as_str().unwrap().to_string();
+    assert_ne!(rotated, secret);
+    assert_eq!(
+        t.get(&format!("/api/v1/apps/{app_id}/webhook"), Some(&auth))
+            .await
+            .json()["secret"],
+        rotated.as_str()
+    );
+    assert_eq!(
+        deploy_hook(&t, &app_id, Some(&bearer)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let res = deploy_hook(&t, &app_id, Some(&format!("Bearer {rotated}"))).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    assert_eq!(
+        t.post(
+            &format!("/api/v1/apps/{app_id}/webhook/rotate"),
+            json!({}),
+            None
+        )
+        .await
+        .status,
+        StatusCode::UNAUTHORIZED
+    );
+
     // Draft apps have nothing to deploy.
     let draft = create(json!({"project_id": pid, "name": "draft"})).await;
     let res = t
         .get(&format!("/api/v1/apps/{draft}/webhook"), Some(&auth))
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+    let res = t
+        .post(
+            &format!("/api/v1/apps/{draft}/webhook/rotate"),
+            json!({}),
+            Some(&auth),
+        )
         .await;
     assert_eq!(res.status, StatusCode::BAD_REQUEST);
 }
@@ -693,6 +735,41 @@ async fn git_webhooks_verify_and_filter_branch() {
         .await
         .json();
     assert_eq!(info["secret"], secret.as_str());
+
+    // A rotated secret stops signatures made with the old one.
+    let rotated = t
+        .post(
+            &format!("/api/v1/apps/{app_id}/webhook/rotate"),
+            json!({}),
+            Some(&auth),
+        )
+        .await
+        .json()["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        webhook(
+            &t,
+            &app_id,
+            &[("x-hub-signature-256", &sign(&secret, push))],
+            push
+        )
+        .await
+        .status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        webhook(
+            &t,
+            &app_id,
+            &[("x-hub-signature-256", &sign(&rotated, push))],
+            push
+        )
+        .await
+        .status,
+        StatusCode::ACCEPTED
+    );
 
     // Image apps have a deploy hook but no git push webhook.
     let pid = t.get("/api/v1/projects", Some(&auth)).await.json()[0]["id"]

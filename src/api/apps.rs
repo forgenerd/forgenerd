@@ -27,6 +27,7 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/deployment", post(configure_deployment))
         .route("/{id}/deploy", post(deploy))
         .route("/{id}/webhook", get(webhook_info))
+        .route("/{id}/webhook/rotate", post(rotate_webhook_secret))
         .route("/{id}/compose", get(compose_file))
         .route("/{id}/services", get(list_services))
         .route("/{id}/services/{service}", patch(update_service))
@@ -1391,35 +1392,65 @@ async fn webhook_info(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<Json<WebhookInfo>> {
-    let app = fetch_app(&state, &id).await?;
-    if app.deploy_type == "draft" {
-        return Err(AppError::validation("choose a deployment method first"));
-    }
-    let new = state.cipher.encrypt(
-        &crate::auth::new_token(),
-        &aad("apps", &id, "webhook_secret_enc"),
-    )?;
+    let app = webhook_app(&state, &id).await?;
     // Only fills a missing secret, so concurrent requests agree on one.
     sqlx::query(
         "UPDATE apps SET webhook_secret_enc = ? WHERE id = ? AND webhook_secret_enc IS NULL",
     )
-    .bind(new)
+    .bind(new_webhook_secret(&state, &id)?)
     .bind(&id)
     .execute(&state.db)
     .await?;
-    let enc: String = sqlx::query_scalar("SELECT webhook_secret_enc FROM apps WHERE id = ?")
+    Ok(Json(webhook_view(&state, app).await?))
+}
+
+/// Replace the app's webhook secret: the git host's webhook and CI jobs using the old one
+/// are refused until they are given the new one.
+async fn rotate_webhook_secret(
+    _: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<WebhookInfo>> {
+    let app = webhook_app(&state, &id).await?;
+    sqlx::query("UPDATE apps SET webhook_secret_enc = ? WHERE id = ?")
+        .bind(new_webhook_secret(&state, &id)?)
         .bind(&id)
+        .execute(&state.db)
+        .await?;
+    tracing::info!(app_id = %id, "webhook secret rotated");
+    Ok(Json(webhook_view(&state, app).await?))
+}
+
+/// An app that can have webhooks: any with a deployment method.
+async fn webhook_app(state: &AppState, id: &str) -> AppResult<App> {
+    let app = fetch_app(state, id).await?;
+    if app.deploy_type == "draft" {
+        return Err(AppError::validation("choose a deployment method first"));
+    }
+    Ok(app)
+}
+
+fn new_webhook_secret(state: &AppState, id: &str) -> AppResult<String> {
+    Ok(state.cipher.encrypt(
+        &crate::auth::new_token(),
+        &aad("apps", id, "webhook_secret_enc"),
+    )?)
+}
+
+async fn webhook_view(state: &AppState, app: App) -> AppResult<WebhookInfo> {
+    let enc: String = sqlx::query_scalar("SELECT webhook_secret_enc FROM apps WHERE id = ?")
+        .bind(&app.id)
         .fetch_one(&state.db)
         .await?;
     let secret = state
         .cipher
-        .decrypt(&enc, &aad("apps", &id, "webhook_secret_enc"))?;
-    Ok(Json(WebhookInfo {
-        path: (app.deploy_type == "git").then(|| format!("/webhooks/git/{id}")),
-        deploy_path: format!("/webhooks/deploy/{id}"),
+        .decrypt(&enc, &aad("apps", &app.id, "webhook_secret_enc"))?;
+    Ok(WebhookInfo {
+        path: (app.deploy_type == "git").then(|| format!("/webhooks/git/{}", app.id)),
+        deploy_path: format!("/webhooks/deploy/{}", app.id),
         secret,
         branch: app.git_branch,
-    }))
+    })
 }
 
 /// WebSocket: live stdout/stderr of the app's active container.

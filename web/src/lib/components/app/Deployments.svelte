@@ -135,6 +135,21 @@
 	const origin = $derived(panelDomain ? `https://${panelDomain}` : location.origin);
 	const hookUrl = $derived(hook?.path ? origin + hook.path : '');
 	const deployUrl = $derived(hook ? origin + hook.deploy_path : '');
+	let rotateOpen = $state(false);
+	let rotateBusy = $state(false);
+	async function rotateSecret() {
+		rotateBusy = true;
+		try {
+			hook = await post<Hook>(`/apps/${app.id}/webhook/rotate`);
+			reveal = true;
+			rotateOpen = false;
+			notify('Secret rotated. Update it in your git host and CI.');
+		} catch (e) {
+			notify(errorMessage(e), 'bad');
+		} finally {
+			rotateBusy = false;
+		}
+	}
 	const curl = $derived(`curl -fsS -X POST -H "Authorization: Bearer $FORGENERD_DEPLOY_SECRET" ${deployUrl}`);
 	const reachable = $derived(!!panelDomain || !/^(localhost|127\.|\[::1\])/.test(location.hostname));
 
@@ -394,6 +409,7 @@
 							{#if reveal}<Icon name="visibility_off" size={17} />{:else}<Icon name="visibility" size={17} />{/if}
 						</button>
 						<Copy value={hook.secret} label="Copy secret" />
+						<button class="btn btn-ghost btn-sm" onclick={() => (rotateOpen = true)}><Icon name="refresh" size={17} /> Rotate</button>
 					</div>
 				</div>
 				<div class="lg:col-span-2">
@@ -407,6 +423,10 @@
 		</div>
 	{/if}
 </section>
+
+<Confirm bind:open={rotateOpen} title="Rotate the secret?" confirmLabel="Rotate secret" danger busy={rotateBusy} onconfirm={rotateSecret}>
+	A new secret replaces the current one right away. {app.deploy_type === 'git' ? "Your git host's push webhook and any CI job" : 'Any CI job'} using the old secret can't deploy until you give it the new one.
+</Confirm>
 
 <Confirm bind:open={confirmOpen} title="Roll back?" confirmLabel="Roll back" busy={busy} onconfirm={rollback}>
 	{#if rollbackTarget}
