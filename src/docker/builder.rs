@@ -225,11 +225,7 @@ fn clone_command(
 /// a private key is cloned as `ssh://git@host/path` (the form GitHub, GitLab and
 /// Bitbucket all accept). Any other combination is used as given.
 fn clone_url(repo_url: &str, credential: Option<&str>) -> String {
-    let is_ssh_key = credential.is_some_and(|c| {
-        let c = c.trim_start();
-        c.starts_with("-----BEGIN") && c.contains("PRIVATE KEY-----")
-    });
-    if !is_ssh_key {
+    if !credential.is_some_and(is_ssh_key) {
         return repo_url.to_string();
     }
     let Some(rest) = repo_url.strip_prefix("https://") else {
@@ -239,6 +235,12 @@ fn clone_url(repo_url: &str, credential: Option<&str>) -> String {
     let host = authority.rsplit('@').next().unwrap_or(authority);
     let host = host.split(':').next().unwrap_or(host);
     format!("ssh://git@{host}/{path}")
+}
+
+/// A git credential is either an SSH deploy key or an access token.
+pub fn is_ssh_key(credential: &str) -> bool {
+    let c = credential.trim_start();
+    c.starts_with("-----BEGIN") && c.contains("PRIVATE KEY-----")
 }
 
 /// HTTPS: send the token as a Basic auth header via `GIT_CONFIG_*` env vars.

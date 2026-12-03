@@ -45,7 +45,8 @@ macro_rules! app_columns {
         "id, project_id, node_id, name, resource_name, deploy_type, image_name, git_repo_url, git_branch, \
          build_method, compose_service, container_port, healthcheck_path, active_container_id, \
          active_deployment_id, status, exposed, memory_limit_mb, cpu_limit, health_timeout_secs, \
-         release_command, basic_auth_user, basic_auth_hash, build_dir, created_at, updated_at"
+         release_command, basic_auth_user, basic_auth_hash, build_dir, preview_of, pr_number, \
+         previews_enabled, max_previews, created_at, updated_at"
     };
 }
 
@@ -68,6 +69,13 @@ pub struct App {
     pub build_method: Option<String>,
     /// Git apps: directory inside the repository to build from; `None` = the root.
     pub build_dir: Option<String>,
+    /// Previews: the app this is a preview of, and its pull request number.
+    pub preview_of: Option<String>,
+    pub pr_number: Option<i64>,
+    /// Git apps: deploy a preview of each pull request from the same repository.
+    pub previews_enabled: bool,
+    /// Previews an app runs at a time; further pull requests wait for one to close.
+    pub max_previews: i64,
     pub compose_service: Option<String>,
     pub container_port: i64,
     pub healthcheck_path: Option<String>,

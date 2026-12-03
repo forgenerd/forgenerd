@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::AppState;
-use super::apps::{AppDetail, detail, write_env};
+use super::apps::{AppDetail, detail};
+use super::env::{self, EnvTable, EnvValue};
 use crate::auth::AuthUser;
 use crate::blueprints;
 use crate::db::new_id;
@@ -229,7 +230,13 @@ async fn deploy(
     .execute(&mut *tx)
     .await?;
     for (key, value, secret) in &env {
-        write_env(&mut tx, &state, &app_id, None, key, value, *secret, false).await?;
+        let var = EnvValue {
+            key: key.clone(),
+            value: value.clone(),
+            is_secret: *secret,
+            build: false,
+        };
+        env::write(&mut tx, &state, EnvTable::App, &app_id, None, &var).await?;
     }
     tx.commit().await?;
 

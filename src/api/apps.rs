@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::AppState;
+use super::env::{self, EnvTable};
 use crate::auth::AuthUser;
 use crate::auth::crypto::aad;
-use crate::db::models::{App, Deployment, Domain, EnvVarRow, Volume};
+use crate::db::models::{App, Deployment, Domain, Volume};
 use crate::db::new_id;
 use crate::deploy::routing::PublicNames;
 use crate::deploy::{pipeline, routing};
@@ -28,6 +29,10 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/deploy", post(deploy))
         .route("/{id}/webhook", get(webhook_info))
         .route("/{id}/webhook/rotate", post(rotate_webhook_secret))
+        .route(
+            "/{id}/preview-env",
+            get(preview_env).patch(update_preview_env),
+        )
         .route("/{id}/compose", get(compose_file))
         .route("/{id}/services", get(list_services))
         .route("/{id}/services/{service}", patch(update_service))
@@ -39,7 +44,7 @@ pub fn routes() -> Router<AppState> {
         .route("/{id}/{action}", post(control))
 }
 
-async fn fetch_app(state: &AppState, id: &str) -> AppResult<App> {
+pub(super) async fn fetch_app(state: &AppState, id: &str) -> AppResult<App> {
     sqlx::query_as::<_, App>(concat!(
         "SELECT ",
         crate::app_columns!(),
@@ -61,12 +66,28 @@ struct AppSummary {
     last_deployment: Option<Deployment>,
 }
 
-async fn list(_: AuthUser, State(state): State<AppState>) -> AppResult<Json<Vec<AppSummary>>> {
+#[derive(Deserialize)]
+struct ListQuery {
+    /// `false` leaves out preview environments.
+    #[serde(default = "yes")]
+    previews: bool,
+    /// Only the previews of this app.
+    preview_of: Option<String>,
+}
+
+async fn list(
+    _: AuthUser,
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> AppResult<Json<Vec<AppSummary>>> {
     let apps = sqlx::query_as::<_, App>(concat!(
         "SELECT ",
         crate::app_columns!(),
-        " FROM apps ORDER BY name"
+        " FROM apps WHERE (?1 OR preview_of IS NULL) AND (?2 IS NULL OR preview_of = ?2) \
+         ORDER BY name"
     ))
+    .bind(query.previews)
+    .bind(&query.preview_of)
     .fetch_all(&state.db)
     .await?;
     let domains: Vec<(String, String)> = sqlx::query_as(
@@ -146,39 +167,6 @@ fn validate_build_method(method: &str) -> AppResult<()> {
     }
 }
 
-/// Insert or update one encrypted env var. `existing` is the row id if the key exists:
-/// the AAD binds the ciphertext to the row id, so an existing id must be reused.
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn write_env(
-    tx: &mut sqlx::SqliteConnection,
-    state: &AppState,
-    app_id: &str,
-    existing: Option<String>,
-    key: &str,
-    value: &str,
-    is_secret: bool,
-    build: bool,
-) -> AppResult<()> {
-    let row_id = existing.unwrap_or_else(new_id);
-    let enc = state
-        .cipher
-        .encrypt(value, &aad("env_vars", &row_id, "value_enc"))?;
-    sqlx::query(
-        "INSERT INTO env_vars (id, app_id, key, value_enc, is_secret, build) \
-         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET value_enc = excluded.value_enc, \
-         is_secret = excluded.is_secret, build = excluded.build",
-    )
-    .bind(&row_id)
-    .bind(app_id)
-    .bind(key)
-    .bind(enc)
-    .bind(is_secret)
-    .bind(build)
-    .execute(&mut *tx)
-    .await?;
-    Ok(())
-}
-
 pub(super) fn check_compose_service(service: Option<&str>, services: &[String]) -> AppResult<()> {
     match service {
         Some(s) if !services.iter().any(|x| x == s) => Err(AppError::validation(format!(
@@ -186,6 +174,35 @@ pub(super) fn check_compose_service(service: Option<&str>, services: &[String]) 
         ))),
         _ => Ok(()),
     }
+}
+
+/// Previews need the git host's API (to find pull requests that closed while a webhook
+/// was missed), which a deploy key can't call.
+fn check_previews_credential(credential: Option<&str>) -> AppResult<()> {
+    if credential.is_some_and(crate::docker::builder::is_ssh_key) {
+        Err(AppError::validation(
+            "previews need an access token instead of a deploy key; \
+             replace the credential on the Deployments tab",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// The app's git credential, decrypted.
+async fn stored_credential(state: &AppState, id: &str) -> AppResult<Option<String>> {
+    let enc: Option<String> =
+        sqlx::query_scalar("SELECT git_credential_enc FROM apps WHERE id = ?")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+    Ok(enc
+        .map(|enc| {
+            state
+                .cipher
+                .decrypt(&enc, &aad("apps", id, "git_credential_enc"))
+        })
+        .transpose()?)
 }
 
 fn validate_credential(credential: &str) -> AppResult<()> {
@@ -384,6 +401,11 @@ async fn configure_deployment(
     Json(req): Json<DeploymentConfig>,
 ) -> AppResult<Json<UpdateResponse>> {
     let app = fetch_app(&state, &id).await?;
+    if app.preview_of.is_some() {
+        return Err(AppError::validation(
+            "a preview deploys its pull request; change the app it previews",
+        ));
+    }
     let target = req.deploy_type.as_str();
     if !matches!(target, "draft" | "image" | "git" | "compose") {
         return Err(AppError::validation(
@@ -436,6 +458,18 @@ async fn configure_deployment(
             .unwrap_or("dockerfile")
             .to_string();
         validate_build_method(&method)?;
+        if app.previews_enabled {
+            let credential = match req
+                .git_credential
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                Some(credential) => Some(credential.to_string()),
+                None if app.deploy_type == "git" => stored_credential(&state, &id).await?,
+                None => None,
+            };
+            check_previews_credential(credential.as_deref())?;
+        }
         let credential_enc = match req
             .git_credential
             .as_deref()
@@ -496,7 +530,8 @@ async fn configure_deployment(
     sqlx::query(
         "UPDATE apps SET deploy_type = ?, image_name = ?, git_repo_url = ?, git_branch = ?, \
          build_method = ?, build_dir = ?, git_credential_enc = ?, webhook_secret_enc = ?, \
-         compose_yaml = ?, compose_service = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+         compose_yaml = ?, compose_service = ?, previews_enabled = previews_enabled AND ? = 'git', \
+         updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
     .bind(target)
     .bind(image)
@@ -508,6 +543,7 @@ async fn configure_deployment(
     .bind(webhook_secret_enc)
     .bind(compose_yaml)
     .bind(compose_service)
+    .bind(target)
     .bind(&id)
     .execute(&state.db)
     .await?;
@@ -552,16 +588,6 @@ pub(super) async fn check_name_available(
 }
 
 #[derive(Serialize)]
-struct EnvVarView {
-    key: String,
-    /// `null` for secrets: values are never returned once stored.
-    value: Option<String>,
-    is_secret: bool,
-    /// Also passed to git app builds.
-    build: bool,
-}
-
-#[derive(Serialize)]
 pub(super) struct AppDetail {
     #[serde(flatten)]
     pub(super) app: App,
@@ -570,7 +596,7 @@ pub(super) struct AppDetail {
     default_domain: Option<String>,
     /// Custom domains, in addition to the default one.
     domains: Vec<Domain>,
-    env: Vec<EnvVarView>,
+    env: Vec<env::EnvVarView>,
     volumes: Vec<Volume>,
     deployments: Vec<Deployment>,
 }
@@ -584,31 +610,7 @@ pub(super) async fn detail(state: &AppState, id: &str) -> AppResult<AppDetail> {
     .bind(id)
     .fetch_all(&state.db)
     .await?;
-    let env = sqlx::query_as::<_, EnvVarRow>(
-        "SELECT id, key, value_enc, is_secret, build FROM env_vars WHERE app_id = ? ORDER BY key",
-    )
-    .bind(id)
-    .fetch_all(&state.db)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let value = if row.is_secret {
-            None
-        } else {
-            Some(
-                state
-                    .cipher
-                    .decrypt(&row.value_enc, &aad("env_vars", &row.id, "value_enc"))?,
-            )
-        };
-        Ok(EnvVarView {
-            key: row.key,
-            value,
-            is_secret: row.is_secret,
-            build: row.build,
-        })
-    })
-    .collect::<anyhow::Result<Vec<_>>>()?;
+    let env = env::views(state, EnvTable::App, id).await?;
     let volumes = sqlx::query_as::<_, Volume>(
         "SELECT id, name, mount_path FROM volumes WHERE app_id = ? ORDER BY name",
     )
@@ -640,16 +642,6 @@ async fn show(
     Path(id): Path<String>,
 ) -> AppResult<Json<AppDetail>> {
     Ok(Json(detail(&state, &id).await?))
-}
-
-/// A new value replaces the variable (`is_secret` defaults to true, `build` to false).
-/// Without a value, only `build` changes on an existing variable, so a stored secret
-/// can be passed to builds without typing it again.
-#[derive(Deserialize)]
-struct EnvInput {
-    value: Option<String>,
-    is_secret: Option<bool>,
-    build: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -716,7 +708,7 @@ struct UpdateApp {
     compose_service: Option<Option<String>>,
     container_port: Option<i64>,
     healthcheck_path: Option<String>,
-    env: Option<BTreeMap<String, Option<EnvInput>>>,
+    env: Option<env::EnvPatch>,
     domains: Option<Vec<DomainInput>>,
     volumes: Option<Vec<VolumeInput>>,
     /// Serve the app publicly; `false` removes every public route, keeping the domains.
@@ -737,6 +729,11 @@ struct UpdateApp {
     /// Require a username and password on every public hostname; `null` removes it.
     #[serde(default, deserialize_with = "present")]
     basic_auth: Option<Option<BasicAuthInput>>,
+    /// Git apps: deploy a preview of each pull request from the same repository.
+    /// Turning it off keeps existing previews until their pull requests close.
+    previews_enabled: Option<bool>,
+    /// Git apps: previews at a time, 1-20. Lowering it keeps existing previews.
+    max_previews: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -763,6 +760,39 @@ async fn update(
     let app = fetch_app(&state, &id).await?;
 
     // Validate everything before writing anything.
+    if app.preview_of.is_some()
+        && (req.name.is_some()
+            || req.git_repo_url.is_some()
+            || req.git_branch.is_some()
+            || req.basic_auth.is_some()
+            || req.previews_enabled.is_some()
+            || req.max_previews.is_some())
+    {
+        return Err(AppError::validation(
+            "a preview takes its name and branch from its pull request and its password \
+             from the app it previews",
+        ));
+    }
+    if let Some(max) = req.max_previews {
+        validate::max_previews(max)?;
+    }
+    // Turning previews on, or changing the credential while they are on.
+    if req.previews_enabled.unwrap_or(app.previews_enabled)
+        && (req.previews_enabled == Some(true) || matches!(req.git_credential, Some(Some(_))))
+    {
+        let credential = match &req.git_credential {
+            Some(credential) => credential.clone(),
+            None => stored_credential(&state, &id).await?,
+        };
+        check_previews_credential(credential.as_deref())?;
+    }
+    if (req.previews_enabled == Some(true) || req.max_previews.is_some())
+        && app.deploy_type != "git"
+    {
+        return Err(AppError::validation(
+            "previews are available for git apps only",
+        ));
+    }
     let rename = req
         .name
         .as_deref()
@@ -874,28 +904,8 @@ async fn update(
     if let Some(Some(command)) = &release_command {
         validate::shell_command("release_command", command)?;
     }
-    if let Some(env) = &req.env {
-        for (key, value) in env {
-            validate::env_key(key)?;
-            let Some(input) = value else { continue };
-            match &input.value {
-                Some(value) => validate::env_value(key, value)?,
-                None if input.is_secret.is_some() => {
-                    return Err(AppError::validation(format!(
-                        "{key}: is_secret can only change together with a new value"
-                    )));
-                }
-                None if input.build.is_none() => {
-                    return Err(AppError::validation(format!(
-                        "{key}: value or build is required"
-                    )));
-                }
-                None => {}
-            }
-            if input.build == Some(true) {
-                validate::build_env_key(key)?;
-            }
-        }
+    if let Some(patch) = &req.env {
+        env::validate_patch(patch)?;
     }
     let domains = match &req.domains {
         Some(list) => {
@@ -935,7 +945,8 @@ async fn update(
         "UPDATE apps SET name = COALESCE(?, name), image_name = COALESCE(?, image_name), \
          container_port = COALESCE(?, container_port), \
          healthcheck_path = COALESCE(?, healthcheck_path), exposed = COALESCE(?, exposed), \
-         updated_at = CURRENT_TIMESTAMP \
+         previews_enabled = COALESCE(?, previews_enabled), \
+         max_previews = COALESCE(?, max_previews), updated_at = CURRENT_TIMESTAMP \
          WHERE id = ?",
     )
     .bind(&rename)
@@ -943,6 +954,8 @@ async fn update(
     .bind(req.container_port)
     .bind(&req.healthcheck_path)
     .bind(req.exposed)
+    .bind(req.previews_enabled)
+    .bind(req.max_previews)
     .bind(&id)
     .execute(&mut *tx)
     .await?;
@@ -1035,59 +1048,8 @@ async fn update(
         }
     }
 
-    if let Some(env) = &req.env {
-        for (key, value) in env {
-            let existing: Option<String> =
-                sqlx::query_scalar("SELECT id FROM env_vars WHERE app_id = ? AND key = ?")
-                    .bind(&id)
-                    .bind(key)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            match (value, existing) {
-                (None, Some(row_id)) => {
-                    sqlx::query("DELETE FROM env_vars WHERE id = ?")
-                        .bind(row_id)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                (None, None) => {}
-                (
-                    Some(EnvInput {
-                        value: None, build, ..
-                    }),
-                    existing,
-                ) => {
-                    let row_id = existing.ok_or_else(|| {
-                        AppError::validation(format!("{key}: value is required for a new variable"))
-                    })?;
-                    sqlx::query("UPDATE env_vars SET build = ? WHERE id = ?")
-                        .bind(build.unwrap_or(false))
-                        .bind(row_id)
-                        .execute(&mut *tx)
-                        .await?;
-                }
-                (
-                    Some(EnvInput {
-                        value: Some(value),
-                        is_secret,
-                        build,
-                    }),
-                    existing,
-                ) => {
-                    write_env(
-                        &mut tx,
-                        &state,
-                        &id,
-                        existing,
-                        key,
-                        value,
-                        is_secret.unwrap_or(true),
-                        build.unwrap_or(false),
-                    )
-                    .await?;
-                }
-            }
-        }
+    if let Some(patch) = &req.env {
+        env::apply_patch(&mut tx, &state, EnvTable::App, &id, patch).await?;
     }
 
     if let Some(domains) = &domains {
@@ -1138,10 +1100,26 @@ async fn update(
     }
     tx.commit().await?;
 
-    if (rename.is_some() || domains.is_some() || req.exposed.is_some() || basic_auth.is_some())
-        && app.active_deployment_id.is_some()
-    {
+    let parent_synced =
+        (rename.is_some() || domains.is_some() || req.exposed.is_some() || basic_auth.is_some())
+            && app.active_deployment_id.is_some();
+    if parent_synced {
         routing::sync_node(&state, &app.node_id).await?;
+    }
+    if basic_auth.is_some() {
+        // Previews sit behind this app's password.
+        let nodes: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT node_id FROM apps \
+             WHERE preview_of = ? AND active_deployment_id IS NOT NULL",
+        )
+        .bind(&id)
+        .fetch_all(&state.db)
+        .await?;
+        for node in nodes {
+            if !(parent_synced && node == app.node_id) {
+                routing::sync_node(&state, &node).await?;
+            }
+        }
     }
     // Other apps reach this one by name: move the running container's alias now.
     // Should that fail, the next deployment publishes it.
@@ -1260,37 +1238,55 @@ async fn remove(
     Path(id): Path<String>,
     Query(query): Query<RemoveQuery>,
 ) -> AppResult<axum::http::StatusCode> {
+    delete_app(&state, &id, query.remove_volumes).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Delete an app with its containers and logs. Its previews go first, always with their
+/// volumes: they only ever hold preview data.
+pub(crate) async fn delete_app(state: &AppState, id: &str, remove_volumes: bool) -> AppResult<()> {
+    let previews: Vec<String> = sqlx::query_scalar("SELECT id FROM apps WHERE preview_of = ?")
+        .bind(id)
+        .fetch_all(&state.db)
+        .await?;
+    for preview in previews {
+        delete_one(state, &preview, true).await?;
+    }
+    delete_one(state, id, remove_volumes).await
+}
+
+async fn delete_one(state: &AppState, id: &str, remove_volumes: bool) -> AppResult<()> {
     // Wait for any running deployment of this app to finish first.
-    let lock = state.deploy_locks.get(&id);
+    let lock = state.deploy_locks.get(id);
     let _guard = lock.lock().await;
-    let app = fetch_app(&state, &id).await?;
+    let app = fetch_app(state, id).await?;
     let executor = state.registry.get(&app.node_id)?;
 
     let volumes: Vec<String> = sqlx::query_scalar("SELECT name FROM volumes WHERE app_id = ?")
-        .bind(&id)
+        .bind(id)
         .fetch_all(&state.db)
         .await?;
     let logs: Vec<Option<String>> =
         sqlx::query_scalar("SELECT log_path FROM deployments WHERE app_id = ?")
-            .bind(&id)
+            .bind(id)
             .fetch_all(&state.db)
             .await?;
 
     if app.deploy_type == "compose" {
         // `down` also removes the project's networks (and volumes when requested).
         executor
-            .remove_compose(&compose_project(&app.resource_name), query.remove_volumes)
+            .remove_compose(&compose_project(&app.resource_name), remove_volumes)
             .await?;
     } else if let Some(container) = &app.active_container_id {
         executor.remove_container(container).await?;
     }
     sqlx::query("DELETE FROM apps WHERE id = ?")
-        .bind(&id)
+        .bind(id)
         .execute(&state.db)
         .await?;
-    routing::sync_node(&state, &app.node_id).await?;
+    routing::sync_node(state, &app.node_id).await?;
 
-    if query.remove_volumes && app.deploy_type != "compose" {
+    if remove_volumes && app.deploy_type != "compose" {
         let names: Vec<String> = volumes
             .iter()
             .map(|v| volume_name(&app.resource_name, v))
@@ -1300,7 +1296,46 @@ async fn remove(
     for path in logs.into_iter().flatten() {
         let _ = tokio::fs::remove_file(path).await;
     }
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
+}
+
+/// The app whose preview variables are read or changed: a git app that is not a preview.
+async fn preview_parent(state: &AppState, id: &str) -> AppResult<App> {
+    let app = fetch_app(state, id).await?;
+    if app.deploy_type != "git" || app.preview_of.is_some() {
+        return Err(AppError::validation(
+            "previews are available for git apps only",
+        ));
+    }
+    Ok(app)
+}
+
+async fn preview_env(
+    _: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Vec<env::EnvVarView>>> {
+    let app = preview_parent(&state, &id).await?;
+    Ok(Json(
+        env::views(&state, EnvTable::PreviewTemplate, &app.id).await?,
+    ))
+}
+
+/// Changes apply to previews created afterwards; existing previews keep their variables.
+async fn update_preview_env(
+    _: AuthUser,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(patch): Json<env::EnvPatch>,
+) -> AppResult<Json<Vec<env::EnvVarView>>> {
+    let app = preview_parent(&state, &id).await?;
+    env::validate_patch(&patch)?;
+    let mut tx = state.db.begin().await?;
+    env::apply_patch(&mut tx, &state, EnvTable::PreviewTemplate, &app.id, &patch).await?;
+    tx.commit().await?;
+    Ok(Json(
+        env::views(&state, EnvTable::PreviewTemplate, &app.id).await?,
+    ))
 }
 
 #[derive(Serialize)]
@@ -1426,6 +1461,11 @@ async fn webhook_app(state: &AppState, id: &str) -> AppResult<App> {
     let app = fetch_app(state, id).await?;
     if app.deploy_type == "draft" {
         return Err(AppError::validation("choose a deployment method first"));
+    }
+    if app.preview_of.is_some() {
+        return Err(AppError::validation(
+            "a preview deploys from the webhook of the app it previews",
+        ));
     }
     Ok(app)
 }

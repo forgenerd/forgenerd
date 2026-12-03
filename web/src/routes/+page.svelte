@@ -39,7 +39,7 @@
 
 	async function refresh() {
 		try {
-			[apps, projects] = await Promise.all([get<AppSummary[]>('/apps'), get<Project[]>('/projects')]);
+			[apps, projects] = await Promise.all([get<AppSummary[]>('/apps?previews=false'), get<Project[]>('/projects')]);
 			error = '';
 		} catch (e) {
 			error = errorMessage(e);
@@ -365,7 +365,7 @@
 </dialog>
 
 <Confirm bind:open={deleteOpen} title="Delete {deleteTarget?.name ?? 'app'}?" confirmLabel="Delete app" danger busy={deleting} onconfirm={remove}>
-	This cannot be undone.
+	This cannot be undone.{#if deleteTarget?.deploy_type === 'git'} Its pull request previews are deleted too.{/if}
 	<label class="mt-3 flex items-center gap-2 text-text">
 		<input type="checkbox" bind:checked={removeVolumes} /> Also delete its data volumes
 	</label>

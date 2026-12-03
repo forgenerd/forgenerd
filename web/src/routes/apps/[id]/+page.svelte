@@ -17,6 +17,7 @@
 	import Jobs from '#lib/components/app/Jobs.svelte';
 	import Commands from '#lib/components/app/Commands.svelte';
 	import Usage from '#lib/components/app/Usage.svelte';
+	import Previews from '#lib/components/app/Previews.svelte';
 	import AppDetailSkeleton from '#lib/components/AppDetailSkeleton.svelte';
 
 	const id = $derived(page.params.id ?? '');
@@ -27,6 +28,7 @@
 		{ id: 'domains', label: 'Domains' },
 		{ id: 'config', label: 'Config' },
 		...(app && app.deploy_type !== 'compose' ? [{ id: 'jobs', label: 'Commands' }] : []),
+		...(app?.deploy_type === 'git' && !app.preview_of ? [{ id: 'previews', label: 'Previews' }] : []),
 		{ id: 'logs', label: 'Logs' }
 	]);
 	const tab = $derived(tabs.find((t) => t.id === page.url.searchParams.get('tab'))?.id ?? 'deployments');
@@ -47,10 +49,15 @@
 			.join(' ');
 	}
 
+	// A preview links back to the app it previews.
+	let parentName = $state<string | null>(null);
 	async function load() {
 		try {
 			app = await get<AppDetail>(`/apps/${id}`);
 			error = '';
+			if (app.preview_of && parentName === null) {
+				parentName = (await get<AppDetail>(`/apps/${app.preview_of}`)).name;
+			}
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404) notFound = true;
 			else error = errorMessage(e);
@@ -61,6 +68,7 @@
 		if (routeAppId === id) return;
 		routeAppId = id;
 		app = null;
+		parentName = null;
 		notFound = false;
 		const deployment = page.state.blueprintDeployment ?? null;
 		blueprintDeployment = deployment;
@@ -165,9 +173,14 @@
 		<div class="min-w-0">
 			<div class="flex flex-wrap items-center gap-3">
 				<h1 class="page-title">{app.name}</h1>
-				<button class="btn btn-ghost btn-sm btn-icon" aria-label="Rename {app.name}" title="Rename app" onclick={openRename}><Icon name="edit" size={17} /></button>
+				{#if !app.preview_of}
+					<button class="btn btn-ghost btn-sm btn-icon" aria-label="Rename {app.name}" title="Rename app" onclick={openRename}><Icon name="edit" size={17} /></button>
+				{/if}
 				<Status status={app.status} />
 			</div>
+			{#if app.preview_of}
+				<p class="mt-1 text-[13px] text-muted">Preview of <a class="link" href="/apps/{app.preview_of}?tab=previews">{parentName ?? 'its app'}</a> · PR #{app.pr_number}</p>
+			{/if}
 			<div class="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-muted">
 				<span class="flex items-center gap-1.5"><Icon name={typeIconName} size={17} />
 					{#if app.deploy_type === 'draft'}Not configured
@@ -275,6 +288,8 @@
 			{#key configKey}
 					<Config {app} onsaved={async () => { await load(); configKey++; }} />
 			{/key}
+		{:else if tab === 'previews' && app.deploy_type === 'git' && !app.preview_of}
+			<Previews {app} onchange={load} />
 		{:else if tab === 'jobs' && app.deploy_type !== 'compose'}
 			<div class="grid gap-6">
 				<Commands {app} />
@@ -312,7 +327,7 @@
 </Confirm>
 
 <Confirm bind:open={deleteOpen} title="Delete {app?.name ?? 'app'}?" confirmLabel="Delete app" danger busy={deleting} onconfirm={remove}>
-	Stops its containers and removes its routes, config and history. This cannot be undone.
+	Stops its containers and removes its routes, config and history.{#if app?.deploy_type === 'git' && !app.preview_of} Its pull request previews are deleted too, with their volumes.{/if} This cannot be undone.
 	<label class="mt-3 flex items-center gap-2 text-text">
 		<input type="checkbox" bind:checked={removeVolumes} /> Also delete its data volumes
 	</label>

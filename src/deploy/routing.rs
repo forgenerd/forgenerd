@@ -102,10 +102,16 @@ pub async fn sync_node(state: &AppState, node_id: &str) -> AppResult<()> {
     let _guard = lock.lock().await;
 
     let apps = sqlx::query_as::<_, RoutedApp>(
-        "SELECT id, name, resource_name, active_deployment_id, container_port, deploy_type, compose_service, \
-         basic_auth_user, basic_auth_hash \
-         FROM apps WHERE node_id = ? AND active_deployment_id IS NOT NULL AND exposed = 1 \
-         ORDER BY name",
+        // A preview is behind its parent's password, so the parent's changes apply to it.
+        "SELECT a.id, a.name, a.resource_name, a.active_deployment_id, a.container_port, \
+         a.deploy_type, a.compose_service, \
+         CASE WHEN a.preview_of IS NULL THEN a.basic_auth_user ELSE p.basic_auth_user END \
+           AS basic_auth_user, \
+         CASE WHEN a.preview_of IS NULL THEN a.basic_auth_hash ELSE p.basic_auth_hash END \
+           AS basic_auth_hash \
+         FROM apps a LEFT JOIN apps p ON p.id = a.preview_of \
+         WHERE a.node_id = ? AND a.active_deployment_id IS NOT NULL AND a.exposed = 1 \
+         ORDER BY a.name",
     )
     .bind(node_id)
     .fetch_all(&state.db)

@@ -190,6 +190,15 @@ pub fn spawn_scheduler(state: AppState) {
                 Err(err) => tracing::warn!(error = %err, "loading cleanup schedule failed"),
             }
             tokio::spawn(check_disk(state.clone()));
+            // Hourly, off the hour so it doesn't meet other hourly work.
+            if minute.minute() == 23 {
+                let state = state.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = crate::api::previews::sweep(&state).await {
+                        tracing::warn!(error = %err, "preview check failed");
+                    }
+                });
+            }
             match crate::panel_backup::schedule(&state).await {
                 Ok(expr) if due(&expr, &minute) => {
                     let state = state.clone();
