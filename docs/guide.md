@@ -105,7 +105,10 @@ hook (image, git and compose apps). The **Deployments** tab shows a command to c
 
 The secret can only deploy that app, so it is safer to hand to CI than an API token,
 which can do anything in the panel. The panel must be reachable from CI, usually
-through a panel domain. An app keeps its secret when its deployment method changes. A deploy or
+through a panel domain. An app keeps its secret when its deployment method changes.
+If the secret leaks, click **Rotate** next to it: the old secret stops working at once
+for both the git webhook and the deploy hook, so update your git host and CI with the
+new one. A deploy or
 rollback that fails sends a `deploy.failed` notification naming the commit (or image)
 and the error, and says whether the previous version is still serving.
 
