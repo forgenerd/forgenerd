@@ -136,6 +136,10 @@ async fn run(state: AppState, app_id: String, deployment_id: String, kind: Kind)
         if let Err(db_err) = mark_failed(&state, &app_id, &deployment_id, previous_serving).await {
             tracing::error!(error = %db_err, "recording failed deployment");
         }
+        // A failed recovery is reported by the reconciler.
+        if kind != Kind::Recover {
+            notify_failed(&state, &app_id, &deployment_id, &err.to_string()).await;
+        }
     } else if kind == Kind::Recover {
         // Self-healing reported the app as failed when it found the container gone;
         // close that out. (A failed recovery is reported by the reconciler instead.)
@@ -535,6 +539,44 @@ async fn notify_recovered(state: &AppState, app_id: &str) {
             from: "failed".into(),
             to: "running".into(),
             detail: "recreated from the active deployment".into(),
+        },
+    );
+}
+
+async fn notify_failed(state: &AppState, app_id: &str, deployment_id: &str, error: &str) {
+    let row: Option<(String, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT apps.name, apps.status, deployments.commit_sha, deployments.image_ref \
+         FROM deployments JOIN apps ON apps.id = deployments.app_id WHERE deployments.id = ?",
+    )
+    .bind(deployment_id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+    let Some((app_name, status, commit_sha, image_ref)) = row else {
+        return;
+    };
+    // The version that failed: the short commit for git apps, else the image.
+    let version = match (commit_sha, image_ref) {
+        (Some(sha), _) => sha.chars().take(7).collect(),
+        (None, Some(image)) => image,
+        (None, None) => format!("deployment {deployment_id}"),
+    };
+    let detail = if status == "running" {
+        format!("{error}; the previous version is still serving")
+    } else {
+        error.to_string()
+    };
+    crate::notify::dispatch(
+        state.db.clone(),
+        state.cipher.clone(),
+        crate::notify::Event {
+            kind: crate::notify::DEPLOY_FAILED,
+            app_id: app_id.to_string(),
+            app_name,
+            from: version,
+            to: status,
+            detail,
         },
     );
 }

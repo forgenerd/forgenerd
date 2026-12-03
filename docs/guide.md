@@ -75,7 +75,9 @@ multi-line ones in double quotes) are understood, and variables that already exi
 replaced. Nothing is saved until you click **Save changes**.
 
 For push-to-deploy, copy the webhook URL and secret from the app's **Deployments** tab
-into your git host. Pushes to the configured branch trigger a deploy.
+into your git host. Pushes to the configured branch trigger a deploy. A deploy or
+rollback that fails sends a `deploy.failed` notification naming the commit (or image)
+and the error, and says whether the previous version is still serving.
 
 To run database migrations or other one-time setup, set a **Release command** on the
 **Config** tab (image and git apps), for example `npm run migrate`. Each new version
