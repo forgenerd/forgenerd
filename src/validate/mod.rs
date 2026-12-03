@@ -239,6 +239,42 @@ pub fn image_ref(value: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Names a build variable cannot have: they are set in the environment of the host's
+/// `docker` or `railpack` process, where these would change what the tool itself does.
+pub fn build_env_key(value: &str) -> AppResult<()> {
+    let upper = value.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "PATH"
+            | "HOME"
+            | "USER"
+            | "SHELL"
+            | "TMPDIR"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "HTTP_PROXY"
+            | "HTTPS_PROXY"
+            | "ALL_PROXY"
+            | "NO_PROXY"
+    ) || [
+        "DOCKER_",
+        "BUILDKIT_",
+        "BUILDX_",
+        "RAILPACK_",
+        "LD_",
+        "XDG_",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix));
+    if reserved {
+        Err(AppError::validation(format!(
+            "{value} cannot be used at build time: it would change the build tools themselves"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
 /// Environment variable names: `^[A-Za-z_][A-Za-z0-9_]*$`.
 pub fn env_key(value: &str) -> AppResult<()> {
     let ok = !value.is_empty()

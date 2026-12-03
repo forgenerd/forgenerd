@@ -261,6 +261,88 @@ async fn git_apps_build_from_a_directory() {
 }
 
 #[tokio::test]
+async fn chosen_env_vars_are_passed_to_builds() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let app_id = git_app(&t, &auth).await;
+    let path = format!("/api/v1/apps/{app_id}");
+    let res = t
+        .patch(
+            &path,
+            json!({"env": {
+                "NEXT_PUBLIC_API": {"value": "https://api.example.com", "is_secret": false, "build": true},
+                "TOKEN": {"value": "s3cret"}
+            }}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let env = &res.json()["env"];
+    assert_eq!(env[0]["key"], "NEXT_PUBLIC_API");
+    assert_eq!(env[0]["build"], true);
+    assert_eq!(env[1]["build"], false);
+
+    let build_env = |i: usize| match &t.fake.builds.lock().unwrap()[i] {
+        BuildSpec::Git { build_env, .. } => build_env.clone(),
+        other => panic!("{other:?}"),
+    };
+    deploy(&t, &auth, &app_id).await;
+    assert_eq!(
+        build_env(0).into_iter().collect::<Vec<_>>(),
+        [(
+            "NEXT_PUBLIC_API".to_string(),
+            "https://api.example.com".to_string()
+        )]
+    );
+
+    // A stored secret can be passed to builds without sending its value again, and
+    // its value stays hidden.
+    let res = t
+        .patch(&path, json!({"env": {"TOKEN": {"build": true}}}), &auth)
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["env"][1]["build"], true);
+    assert_eq!(res.json()["env"][1]["value"], Value::Null);
+    deploy(&t, &auth, &app_id).await;
+    assert_eq!(
+        build_env(1).get("TOKEN").map(String::as_str),
+        Some("s3cret")
+    );
+
+    // A new value replaces the variable: it is no longer passed unless asked again.
+    let res = t
+        .patch(
+            &path,
+            json!({"env": {"NEXT_PUBLIC_API": {"value": "https://v2.example.com", "is_secret": false}}}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.json()["env"][0]["build"], false);
+
+    for (env, why) in [
+        (
+            json!({"DOCKER_HOST": {"value": "tcp://evil:2375", "build": true}}),
+            "docker",
+        ),
+        (json!({"path": {"value": "/tmp", "build": true}}), "PATH"),
+        (json!({"TOKEN": {"is_secret": false}}), "reveal a secret"),
+        (json!({"TOKEN": {}}), "nothing to change"),
+        (
+            json!({"MISSING": {"build": true}}),
+            "no value for a new variable",
+        ),
+    ] {
+        let res = t.patch(&path, json!({"env": env}), &auth).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{why}: {}", res.text());
+    }
+    // Rejected changes leave the variable as it was.
+    let detail = t.get(&path, Some(&auth)).await.json();
+    assert_eq!(detail["env"][1]["key"], "TOKEN");
+    assert_eq!(detail["env"][1]["is_secret"], true);
+    assert_eq!(detail["env"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn rollback_reuses_previous_image() {
     let t = test_app().await;
     let auth = t.admin().await;

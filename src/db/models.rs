@@ -119,6 +119,8 @@ pub struct EnvVarRow {
     pub key: String,
     pub value_enc: String,
     pub is_secret: bool,
+    /// Also passed to git app builds.
+    pub build: bool,
 }
 
 #[derive(Debug, Clone, FromRow, Serialize)]

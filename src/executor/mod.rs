@@ -37,6 +37,9 @@ pub enum BuildSpec {
         /// Directory inside the repository to build from; `None` = the root.
         #[serde(default)]
         build_dir: Option<String>,
+        /// Decrypted variables passed to the build, by name.
+        #[serde(default)]
+        build_env: BTreeMap<String, String>,
         /// Every configured registry login, for private base images.
         registries: Vec<RegistryAuth>,
     },

@@ -4,14 +4,17 @@
 	import { get, patch, queueRedeploy, errorMessage, type AppDetail, type ComposeService } from '#lib/api.ts';
 	import { notify } from '#lib/toast.svelte.ts';
 	import { parseDotenv } from '#lib/dotenv.ts';
+	import Confirm from '#lib/components/Confirm.svelte';
 
 	let { app: live, onsaved }: { app: AppDetail; onsaved: () => void | Promise<void> } = $props();
 	// The form edits a snapshot; the parent remounts this component after each save.
 	const app = untrack(() => live);
 
-	type EnvRow = { key: string; value: string; secret: boolean; stored: boolean; storedSecret: boolean };
+	type EnvRow = { key: string; value: string; secret: boolean; build: boolean; stored: boolean; storedSecret: boolean };
 	const initialEnv = (): EnvRow[] =>
-		app.env.map((e) => ({ key: e.key, value: e.value ?? '', secret: e.is_secret, stored: true, storedSecret: e.is_secret }));
+		app.env.map((e) => ({ key: e.key, value: e.value ?? '', secret: e.is_secret, build: e.build, stored: true, storedSecret: e.is_secret }));
+	// Only git apps are built by forgenerd.
+	const builds = app.deploy_type === 'git';
 
 	let port = $state(app.container_port);
 	let health = $state(app.healthcheck_path ?? '/');
@@ -60,7 +63,7 @@
 	let error = $state('');
 
 	function addEnv() {
-		env.push({ key: '', value: '', secret: true, stored: false, storedSecret: false });
+		env.push({ key: '', value: '', secret: true, build: false, stored: false, storedSecret: false });
 	}
 	function removeEnv(i: number) {
 		env.splice(i, 1);
@@ -94,7 +97,7 @@
 				row.secret = pasteSecret;
 				updated++;
 			} else {
-				env.push({ key, value, secret: pasteSecret, stored: false, storedSecret: false });
+				env.push({ key, value, secret: pasteSecret, build: false, stored: false, storedSecret: false });
 				added++;
 			}
 		}
@@ -115,35 +118,61 @@
 		error = '';
 	}
 
-	function environmentPatch(): Record<string, { value: string; is_secret: boolean } | null> {
+	type EnvChange = { value?: string; is_secret?: boolean; build?: boolean } | null;
+	function environmentPatch(): Record<string, EnvChange> {
 		const rows = new Map<string, EnvRow>();
 		for (const row of env) {
 			const key = row.key.trim();
 			if (key) rows.set(key, row);
 		}
 
-		const envPatch: Record<string, { value: string; is_secret: boolean } | null> = {};
+		const envPatch: Record<string, EnvChange> = {};
 		for (const original of app.env) {
 			const row = rows.get(original.key);
 			if (!row) {
 				envPatch[original.key] = null;
 				continue;
 			}
-			// A stored secret with an empty field is left unchanged.
-			if (row.storedSecret && row.value === '') continue;
-			if (original.value !== null && original.value === row.value && original.is_secret === row.secret) continue;
-			envPatch[original.key] = { value: row.value, is_secret: row.secret };
+			// A stored secret with an empty field keeps its value; only its build flag can change.
+			if (row.storedSecret && row.value === '') {
+				if (row.build !== original.build) envPatch[original.key] = { build: row.build };
+				continue;
+			}
+			if (original.value !== null && original.value === row.value && original.is_secret === row.secret && original.build === row.build) continue;
+			envPatch[original.key] = { value: row.value, is_secret: row.secret, build: row.build };
 		}
 		for (const [key, row] of rows) {
 			if (!app.env.some((original) => original.key === key)) {
-				envPatch[key] = { value: row.value, is_secret: row.secret };
+				envPatch[key] = { value: row.value, is_secret: row.secret, build: row.build };
 			}
 		}
 		return envPatch;
 	}
 
+	// Docker build args can be read back from the image (`docker history`); Railpack
+	// passes them as build secrets instead.
+	let exposeOpen = $state(false);
+	let exposed = $state<string[]>([]);
+	function secretsGoingIntoImage(): string[] {
+		if (!builds || app.build_method === 'railpack') return [];
+		return env
+			.filter((row) => row.key.trim() && row.secret && row.build)
+			.filter((row) => !app.env.some((o) => o.key === row.key.trim() && o.build && o.is_secret))
+			.map((row) => row.key.trim());
+	}
+
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
+		exposed = secretsGoingIntoImage();
+		if (exposed.length) {
+			exposeOpen = true;
+			return;
+		}
+		await submit();
+	}
+
+	async function submit() {
+		exposeOpen = false;
 		error = '';
 		const body: Record<string, unknown> = {};
 		if (port !== app.container_port) body.container_port = Number(port);
@@ -242,7 +271,7 @@
 			{/if}
 			<div class="divide-y divide-line">
 				{#each env as row, i (i)}
-					<div class="grid items-center gap-2 px-5 py-2.5 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto]">
+					<div class="grid items-center gap-2 px-5 py-2.5 {builds ? 'sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto_auto]' : 'sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto]'}">
 						<input class="input mono" bind:value={row.key} placeholder="NAME" readonly={row.stored} aria-label="Variable name" spellcheck="false" />
 						<input
 							class="input mono"
@@ -253,6 +282,12 @@
 							autocomplete="off"
 							spellcheck="false"
 						/>
+						{#if builds}
+							<label class="flex items-center gap-1.5 text-xs text-muted" title="Also pass to the build">
+								<input type="checkbox" bind:checked={row.build} />
+								<Icon name="build" size={14} /> Build
+							</label>
+						{/if}
 						<label class="flex items-center gap-1.5 text-xs text-muted" title="Secret values are write-only">
 							<input type="checkbox" bind:checked={row.secret} disabled={row.stored && row.storedSecret && row.value === ''} />
 							<Icon name="lock" size={14} /> Secret
@@ -348,4 +383,8 @@
 		<button class="btn btn-primary" disabled={busy}>{#if busy}<Icon name="progress_activity" size={18} class="animate-spin motion-reduce:animate-none" />{/if}{busy ? 'Saving…' : 'Save changes'}</button>
 	</div>
 	</form>
+
+	<Confirm bind:open={exposeOpen} title="Pass secrets to the build?" confirmLabel="Save changes" onconfirm={submit}>
+		{exposed.join(', ')} will be Docker build arguments. If the Dockerfile uses them, their values can be read from the built image with <code>docker history</code>.
+	</Confirm>
 {/if}

@@ -147,6 +147,7 @@ fn validate_build_method(method: &str) -> AppResult<()> {
 
 /// Insert or update one encrypted env var. `existing` is the row id if the key exists:
 /// the AAD binds the ciphertext to the row id, so an existing id must be reused.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn write_env(
     tx: &mut sqlx::SqliteConnection,
     state: &AppState,
@@ -155,20 +156,23 @@ pub(super) async fn write_env(
     key: &str,
     value: &str,
     is_secret: bool,
+    build: bool,
 ) -> AppResult<()> {
     let row_id = existing.unwrap_or_else(new_id);
     let enc = state
         .cipher
         .encrypt(value, &aad("env_vars", &row_id, "value_enc"))?;
     sqlx::query(
-        "INSERT INTO env_vars (id, app_id, key, value_enc, is_secret) VALUES (?, ?, ?, ?, ?) \
-         ON CONFLICT(id) DO UPDATE SET value_enc = excluded.value_enc, is_secret = excluded.is_secret",
+        "INSERT INTO env_vars (id, app_id, key, value_enc, is_secret, build) \
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET value_enc = excluded.value_enc, \
+         is_secret = excluded.is_secret, build = excluded.build",
     )
     .bind(&row_id)
     .bind(app_id)
     .bind(key)
     .bind(enc)
     .bind(is_secret)
+    .bind(build)
     .execute(&mut *tx)
     .await?;
     Ok(())
@@ -554,6 +558,8 @@ struct EnvVarView {
     /// `null` for secrets: values are never returned once stored.
     value: Option<String>,
     is_secret: bool,
+    /// Also passed to git app builds.
+    build: bool,
 }
 
 #[derive(Serialize)]
@@ -580,7 +586,7 @@ pub(super) async fn detail(state: &AppState, id: &str) -> AppResult<AppDetail> {
     .fetch_all(&state.db)
     .await?;
     let env = sqlx::query_as::<_, EnvVarRow>(
-        "SELECT id, key, value_enc, is_secret FROM env_vars WHERE app_id = ? ORDER BY key",
+        "SELECT id, key, value_enc, is_secret, build FROM env_vars WHERE app_id = ? ORDER BY key",
     )
     .bind(id)
     .fetch_all(&state.db)
@@ -600,6 +606,7 @@ pub(super) async fn detail(state: &AppState, id: &str) -> AppResult<AppDetail> {
             key: row.key,
             value,
             is_secret: row.is_secret,
+            build: row.build,
         })
     })
     .collect::<anyhow::Result<Vec<_>>>()?;
@@ -636,11 +643,14 @@ async fn show(
     Ok(Json(detail(&state, &id).await?))
 }
 
+/// A new value replaces the variable (`is_secret` defaults to true, `build` to false).
+/// Without a value, only `build` changes on an existing variable, so a stored secret
+/// can be passed to builds without typing it again.
 #[derive(Deserialize)]
 struct EnvInput {
-    value: String,
-    #[serde(default = "yes")]
-    is_secret: bool,
+    value: Option<String>,
+    is_secret: Option<bool>,
+    build: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -868,8 +878,23 @@ async fn update(
     if let Some(env) = &req.env {
         for (key, value) in env {
             validate::env_key(key)?;
-            if let Some(input) = value {
-                validate::env_value(key, &input.value)?;
+            let Some(input) = value else { continue };
+            match &input.value {
+                Some(value) => validate::env_value(key, value)?,
+                None if input.is_secret.is_some() => {
+                    return Err(AppError::validation(format!(
+                        "{key}: is_secret can only change together with a new value"
+                    )));
+                }
+                None if input.build.is_none() => {
+                    return Err(AppError::validation(format!(
+                        "{key}: value or build is required"
+                    )));
+                }
+                None => {}
+            }
+            if input.build == Some(true) {
+                validate::build_env_key(key)?;
             }
         }
     }
@@ -1027,15 +1052,38 @@ async fn update(
                         .await?;
                 }
                 (None, None) => {}
-                (Some(input), existing) => {
+                (
+                    Some(EnvInput {
+                        value: None, build, ..
+                    }),
+                    existing,
+                ) => {
+                    let row_id = existing.ok_or_else(|| {
+                        AppError::validation(format!("{key}: value is required for a new variable"))
+                    })?;
+                    sqlx::query("UPDATE env_vars SET build = ? WHERE id = ?")
+                        .bind(build.unwrap_or(false))
+                        .bind(row_id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                (
+                    Some(EnvInput {
+                        value: Some(value),
+                        is_secret,
+                        build,
+                    }),
+                    existing,
+                ) => {
                     write_env(
                         &mut tx,
                         &state,
                         &id,
                         existing,
                         key,
-                        &input.value,
-                        input.is_secret,
+                        value,
+                        is_secret.unwrap_or(true),
+                        build.unwrap_or(false),
                     )
                     .await?;
                 }
