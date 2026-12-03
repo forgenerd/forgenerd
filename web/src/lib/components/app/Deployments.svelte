@@ -383,48 +383,47 @@
 			</button>
 		</div>
 	</form>
-	{#if hook && app.deploy_type !== 'draft'}
-		<div class="border-t border-line p-5">
-			<h2 class="text-[14px] font-semibold">{app.deploy_type === 'git' ? 'Deploy on push' : 'Deploy from CI'}</h2>
-			{#if app.deploy_type === 'git'}<p class="mt-1 text-[13px] text-muted">Pushes to <code>{hook.branch}</code> deploy automatically.{#if app.previews_enabled} Pull request events deploy previews.{/if}</p>{/if}
-			{#if !reachable}
-				<p class="mt-3 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[13px]">
-					<span class="font-medium text-warn">{app.deploy_type === 'git' ? "Your git host can't reach this URL." : "CI can't reach this URL."}</span>
-					<a class="link" href="/settings">Set a panel domain</a>
-				</p>
-			{/if}
-			<div class="mt-3 grid gap-3 lg:grid-cols-2">
-				{#if hookUrl}
-					<div>
-						<span class="label">Payload URL</span>
-						<div class="flex items-center gap-1">
-							<code class="input flex items-center overflow-x-auto whitespace-nowrap">{hookUrl}</code>
-							<Copy value={hookUrl} label="Copy payload URL" />
-						</div>
-					</div>
-				{/if}
-				<div>
-					<span class="label">Secret {#if app.deploy_type === 'git'}<span class="font-normal">(GitHub/Gitea secret, GitLab secret token)</span>{/if}</span>
-					<div class="flex items-center gap-1">
-						<code class="input flex items-center overflow-x-auto whitespace-nowrap">{reveal ? hook.secret : '•'.repeat(24)}</code>
-						<button class="btn btn-ghost btn-sm" onclick={() => (reveal = !reveal)} aria-label={reveal ? 'Hide secret' : 'Show secret'}>
-							{#if reveal}<Icon name="visibility_off" size={17} />{:else}<Icon name="visibility" size={17} />{/if}
-						</button>
-						<Copy value={hook.secret} label="Copy secret" />
-						<button class="btn btn-ghost btn-sm" onclick={() => (rotateOpen = true)}><Icon name="refresh" size={17} /> Rotate</button>
-					</div>
-				</div>
-				<div class="lg:col-span-2">
-					<span class="label">Deploy from CI <span class="font-normal">(secret in <code>FORGENERD_DEPLOY_SECRET</code>)</span></span>
-					<div class="flex items-center gap-1">
-						<code class="input flex items-center overflow-x-auto whitespace-nowrap">{curl}</code>
-						<Copy value={curl} label="Copy deploy command" />
-					</div>
-				</div>
-			</div>
-		</div>
-	{/if}
 </section>
+
+{#if hook && app.deploy_type !== 'draft'}
+<section class="panel mb-6">
+	<div class="panel-head">
+		<h2>{app.deploy_type === 'git' ? 'Deploy on push' : 'Deploy from CI'}</h2>
+		<button class="btn btn-ghost btn-sm" onclick={() => (rotateOpen = true)}><Icon name="refresh" size={17} /> Rotate secret</button>
+	</div>
+	<div class="grid gap-4 p-5">
+		{#if app.deploy_type === 'git'}<p class="text-[13px] text-muted">Pushes to <code class="mono">{hook.branch}</code> deploy automatically.{#if app.previews_enabled} Pull requests deploy previews.{/if}</p>{/if}
+		{#if !reachable}
+			<p class="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[13px]">
+				<span class="font-medium text-warn">{app.deploy_type === 'git' ? "Your git host can't reach this URL." : "CI can't reach this URL."}</span>
+				<a class="link" href="/settings">Set a panel domain</a>
+			</p>
+		{/if}
+		<dl class="grid items-center gap-x-6 gap-y-3 sm:grid-cols-[7.5rem_minmax(0,1fr)]">
+			{#if hookUrl}
+				<dt class="label mb-0">Payload URL</dt>
+				<dd class="input flex items-center gap-1 pr-0.5">
+					<code class="mono min-w-0 flex-1 truncate" title={hookUrl}>{hookUrl}</code>
+					<Copy value={hookUrl} label="Copy payload URL" />
+				</dd>
+			{/if}
+			<dt class="label mb-0" title={app.deploy_type === 'git' ? 'GitHub/Gitea secret, GitLab secret token' : undefined}>Secret</dt>
+			<dd class="input flex items-center gap-1 pr-0.5">
+				<code class="mono min-w-0 flex-1 truncate">{reveal ? hook.secret : '•'.repeat(24)}</code>
+				<button class="btn btn-ghost btn-sm btn-icon" onclick={() => (reveal = !reveal)} aria-label={reveal ? 'Hide secret' : 'Show secret'} title={reveal ? 'Hide secret' : 'Show secret'}>
+					{#if reveal}<Icon name="visibility_off" size={17} />{:else}<Icon name="visibility" size={17} />{/if}
+				</button>
+				<Copy value={hook.secret} label="Copy secret" />
+			</dd>
+			<dt class="label mb-0 self-start sm:pt-2.5">CI command</dt>
+			<dd class="relative rounded-md border border-line bg-[var(--code-bg)]">
+				<pre class="mono py-2.5 pr-12 pl-3 text-[12.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{curl}</pre>
+				<div class="absolute top-1 right-0.5"><Copy value={curl} label="Copy deploy command" /></div>
+			</dd>
+		</dl>
+	</div>
+</section>
+{/if}
 {/if}
 
 <Confirm bind:open={rotateOpen} title="Rotate the secret?" confirmLabel="Rotate secret" danger busy={rotateBusy} onconfirm={rotateSecret}>

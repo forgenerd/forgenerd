@@ -129,8 +129,8 @@
 		<p class="mt-0.5 flex items-start gap-1.5 text-xs {c.state === 'issued' ? 'text-ok' : c.state === 'local_ca' ? 'text-muted' : c.state === 'pending' ? 'text-warn' : 'text-bad'}">
 			{#if c.state === 'issued' || c.state === 'local_ca'}<Icon name="verified_user" size={16} class="mt-px shrink-0" />{:else if c.state === 'pending'}<Icon name="gpp_maybe" size={16} class="mt-px shrink-0" />{:else}<Icon name="gpp_bad" size={16} class="mt-px shrink-0" />{/if}
 			<span>
-				{#if c.state === 'issued'}Certificate by {c.issuer} · {expiry(c)}
-				{:else if c.state === 'local_ca'}Local certificate (not publicly trusted; renewed automatically) · {expiry(c)}
+				{#if c.state === 'issued'}Certificate by {c.issuer}{#if expiry(c)} · {expiry(c)}{/if}
+				{:else if c.state === 'local_ca'}Local certificate (not publicly trusted; renewed automatically){#if expiry(c)} · {expiry(c)}{/if}
 				{:else if c.state === 'expired'}Certificate by {c.issuer} has expired
 				{:else if c.state === 'pending'}No certificate yet: {pendingReason(c)}
 				{:else}Could not check: {c.detail}{/if}
@@ -141,25 +141,24 @@
 	{/if}
 {/snippet}
 
-<section class="panel w-full max-w-none">
+<div class="grid gap-6">
+<section class="panel">
 	<div class="panel-head">
-		<h2>Public access</h2>
-		<label class="flex cursor-pointer items-center gap-2 text-[13px] font-medium">
-			<input type="checkbox" class="size-4" checked={app.exposed} disabled={toggling} onchange={(e) => setExposed(e.currentTarget.checked)} />
-			Public
-		</label>
+		<h2>Domains</h2>
+		<div class="flex items-center gap-2">
+			{#if served.length > 0}
+				<button class="btn btn-ghost btn-sm" disabled={checking} onclick={check}>
+					<Icon name="refresh" size={17} class={checking ? 'animate-spin motion-reduce:animate-none' : ''} /> Check certificates
+				</button>
+			{/if}
+			<label class="flex cursor-pointer items-center gap-2 pl-2 text-[13px] font-medium">
+				<input type="checkbox" class="size-4" checked={app.exposed} disabled={toggling} onchange={(e) => setExposed(e.currentTarget.checked)} />
+				Public
+			</label>
+		</div>
 	</div>
-
-	<div class="flex items-center justify-between gap-3 border-b border-line px-5 pt-4 pb-2">
-		<h3 class="label mb-0">Domains</h3>
-		{#if served.length > 0}
-			<button class="btn btn-ghost btn-sm" disabled={checking} onclick={check}>
-				<Icon name="refresh" size={17} class={checking ? 'animate-spin motion-reduce:animate-none' : ''} /> Check certificates
-			</button>
-		{/if}
-	</div>
-	<ul class={app.exposed ? '' : 'opacity-60'}>
-		<li class="border-b border-line px-5 py-3">
+	<ul class="divide-y divide-line border-b border-line {app.exposed ? '' : 'opacity-60'}">
+		<li class="px-5 py-3">
 			{#if app.default_domain}
 				<div class="flex flex-wrap items-center gap-2">
 					<a href="https://{app.default_domain}" target="_blank" rel="noreferrer" class="flex min-w-0 items-center gap-1.5 font-medium hover:underline">
@@ -175,7 +174,7 @@
 			{/if}
 		</li>
 		{#each rows as r, i (r.hostname)}
-			<li class="flex flex-wrap items-center gap-3 border-b border-line px-5 py-3">
+			<li class="flex flex-wrap items-center gap-3 px-5 py-3">
 				<div class="w-full min-w-0 sm:w-auto sm:flex-1">
 					<a href="https://{r.hostname}" target="_blank" rel="noreferrer" class="flex items-center gap-1.5 font-medium hover:underline">
 						<span class="truncate">{r.hostname}</span><Icon name="open_in_new" size={16} class="shrink-0 text-muted" />
@@ -211,31 +210,38 @@
 			</li>
 		{/each}
 	</ul>
-	<form class="flex gap-2 p-5" onsubmit={add}>
+	<form class="flex gap-2 px-5 py-3" onsubmit={add}>
 		<input class="input" placeholder="www.example.com" bind:value={fresh} aria-label="Custom domain" spellcheck="false" />
-		<button class="btn"><Icon name="add" size={18} /> Add domain</button>
+		<button class="btn shrink-0"><Icon name="add" size={18} /> Add domain</button>
 	</form>
-	<div class="flex justify-end gap-2 border-t border-line px-5 py-3">
-		{#if dirty}<button class="btn" onclick={() => (rows = saved())}>Discard</button>{/if}
-		<button class="btn btn-primary" disabled={!dirty || busy} onclick={save}>{#if busy}<Icon name="progress_activity" size={18} class="animate-spin motion-reduce:animate-none" />{/if}{busy ? 'Saving…' : 'Save'}</button>
-	</div>
+	{#if dirty || busy}
+		<div class="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
+			<span class="mr-auto text-xs text-muted">Unsaved changes</span>
+			<button class="btn" disabled={busy} onclick={() => (rows = saved())}>Discard</button>
+			<button class="btn btn-primary" disabled={busy} onclick={save}>{#if busy}<Icon name="progress_activity" size={18} class="animate-spin motion-reduce:animate-none" />{/if}{busy ? 'Saving…' : 'Save domains'}</button>
+		</div>
+	{/if}
+</section>
 
-	<div class="border-t border-line px-5 pt-4 pb-2">
-		<h3 class="label mb-0">Password protection</h3>
+<section class="panel">
+	<div class="panel-head">
+		<h2>Password protection</h2>
+		{#if !app.preview_of && !authEditing && app.basic_auth_user}
+			<div class="flex gap-2">
+				<button class="btn btn-sm" onclick={() => { authUser = app.basic_auth_user ?? ''; authEditing = true; }}>Change</button>
+				<button class="btn btn-ghost btn-sm text-bad" onclick={() => (removeOpen = true)}>Remove</button>
+			</div>
+		{/if}
 	</div>
 	{#if app.preview_of}
 		<p class="flex items-center gap-1.5 px-5 py-3 text-[13px] text-muted">
 			<Icon name="lock" size={18} class="shrink-0" /> Same as <a class="link" href="/apps/{app.preview_of}?tab=domains">the app it previews</a>
 		</p>
 	{:else if !authEditing && app.basic_auth_user}
-		<div class="flex flex-wrap items-center gap-3 px-5 py-3">
-			<p class="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
+		<p class="flex min-w-0 items-center gap-1.5 px-5 py-3 text-[13px]">
 				<Icon name="lock" size={18} class="shrink-0 text-muted" />
 				<span class="truncate">Required on every domain · username <span class="font-medium">{app.basic_auth_user}</span></span>
-			</p>
-			<button class="btn btn-sm" onclick={() => { authUser = app.basic_auth_user ?? ''; authEditing = true; }}>Change</button>
-			<button class="btn btn-sm" onclick={() => (removeOpen = true)}>Remove</button>
-		</div>
+		</p>
 	{:else}
 		<form class="flex flex-wrap gap-2 p-5" onsubmit={submitAuth}>
 			<input class="input min-w-0 flex-1" placeholder="Username" aria-label="Username" autocomplete="off" spellcheck="false" required bind:value={authUser} />
@@ -245,6 +251,7 @@
 		</form>
 	{/if}
 </section>
+</div>
 
 <Confirm bind:open={removeOpen} title="Remove password?" confirmLabel="Remove password" danger busy={authBusy} onconfirm={() => setAuth(null)}>
 	Anyone with the address can open {app.name} again.
