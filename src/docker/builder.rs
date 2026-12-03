@@ -27,6 +27,8 @@ pub struct BuildRequest<'a> {
     /// Access token (https URLs) or private deploy key (ssh URLs).
     pub credential: Option<&'a str>,
     pub method: BuildMethod,
+    /// Directory inside the repository to build from (validated relative path).
+    pub build_dir: Option<&'a str>,
     /// Registry logins for private base images.
     pub registries: &'a [RegistryAuth],
 }
@@ -86,13 +88,22 @@ async fn clone_and_build(
     let commit_sha = rev_parse_head(workdir).await?;
     let _ = log.send(format!("building commit {commit_sha}")).await;
 
+    let context = build_context(workdir, req.build_dir).await?;
+    let place = match req.build_dir {
+        Some(dir) => format!("in {dir}"),
+        None => "at the repository root".into(),
+    };
+    if req.build_dir.is_some() {
+        let _ = log.send(format!("building {place}")).await;
+    }
+
     let tag = image_tag(req.resource_name, req.deployment_id);
     let registry_config = RegistryConfig::write(builds_dir, req.registries)?;
     match req.method {
         BuildMethod::Dockerfile => {
-            if !workdir.join("Dockerfile").exists() {
+            if !context.join("Dockerfile").exists() {
                 bail!(
-                    "no Dockerfile at the repository root; set build_method to \"railpack\" for zero-config builds"
+                    "no Dockerfile {place}; set build_method to \"railpack\" for zero-config builds"
                 );
             }
             let mut docker = Command::new("docker");
@@ -101,7 +112,7 @@ async fn clone_and_build(
                 .arg("--label")
                 .arg(format!("forgenerd.app_id={}", req.app_id))
                 .args(["-t", &tag, "--"])
-                .arg(workdir)
+                .arg(&context)
                 .env("DOCKER_BUILDKIT", "1");
             if let Some(config) = &registry_config {
                 config.apply(&mut docker);
@@ -112,7 +123,7 @@ async fn clone_and_build(
         }
         BuildMethod::Railpack => {
             let mut railpack = Command::new("railpack");
-            railpack.arg("build").arg(workdir).args(["--name", &tag]);
+            railpack.arg("build").arg(&context).args(["--name", &tag]);
             if let Some(config) = &registry_config {
                 config.apply(&mut railpack);
             }
@@ -129,6 +140,25 @@ async fn clone_and_build(
         image_ref: tag,
         commit_sha,
     })
+}
+
+/// The directory to build from. Resolved through symlinks, it must be a directory inside
+/// the checkout: a repository could otherwise point the build at host files.
+async fn build_context(workdir: &Path, build_dir: Option<&str>) -> Result<PathBuf> {
+    let Some(dir) = build_dir else {
+        return Ok(workdir.to_path_buf());
+    };
+    let root = tokio::fs::canonicalize(workdir).await?;
+    let context = tokio::fs::canonicalize(workdir.join(dir))
+        .await
+        .map_err(|_| anyhow!("build directory {dir} does not exist in the repository"))?;
+    if !context.starts_with(&root) {
+        bail!("build directory {dir} resolves outside the repository");
+    }
+    if !tokio::fs::metadata(&context).await?.is_dir() {
+        bail!("build directory {dir} is not a directory");
+    }
+    Ok(context)
 }
 
 fn clone_command(
@@ -266,6 +296,30 @@ pub fn builds_dir(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn build_context_stays_inside_the_checkout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(repo.join("apps/api")).unwrap();
+        std::fs::write(repo.join("README"), "x").unwrap();
+        std::fs::create_dir(tmp.path().join("outside")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), repo.join("escape")).unwrap();
+        std::os::unix::fs::symlink("/etc", repo.join("etc")).unwrap();
+
+        assert_eq!(build_context(&repo, None).await.unwrap(), repo);
+        let api = build_context(&repo, Some("apps/api")).await.unwrap();
+        assert!(api.ends_with("repo/apps/api"), "{api:?}");
+        for (dir, why) in [
+            ("escape", "resolves outside"),
+            ("etc", "resolves outside"),
+            ("missing", "does not exist"),
+            ("README", "not a directory"),
+        ] {
+            let err = build_context(&repo, Some(dir)).await.unwrap_err();
+            assert!(err.to_string().contains(why), "{dir}: {err}");
+        }
+    }
 
     #[test]
     fn deploy_key_switches_https_to_ssh() {

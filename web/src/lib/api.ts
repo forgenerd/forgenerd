@@ -81,6 +81,8 @@ export interface App {
 	git_repo_url: string | null;
 	git_branch: string | null;
 	build_method: string | null;
+	/** Git apps: directory inside the repository to build from; null = the root. */
+	build_dir: string | null;
 	compose_service: string | null;
 	container_port: number;
 	healthcheck_path: string | null;

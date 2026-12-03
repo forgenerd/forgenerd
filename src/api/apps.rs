@@ -114,6 +114,8 @@ struct CreateApp {
     git_repo_url: Option<String>,
     git_branch: Option<String>,
     build_method: Option<String>,
+    /// Directory inside the repository to build from; empty = the root.
+    build_dir: Option<String>,
     /// Access token (https) or private deploy key (ssh); stored encrypted.
     git_credential: Option<String>,
     compose_yaml: Option<String>,
@@ -309,12 +311,16 @@ async fn create(
         }
     }
     check_name_available(&state, &name, None).await?;
+    let build_dir = match deploy_type {
+        "git" => validate::build_dir(req.build_dir.as_deref().unwrap_or_default())?,
+        _ => None,
+    };
 
     sqlx::query(
         "INSERT INTO apps (id, project_id, name, resource_name, deploy_type, image_name, git_repo_url, \
-         git_branch, build_method, git_credential_enc, webhook_secret_enc, compose_yaml, \
+         git_branch, build_method, build_dir, git_credential_enc, webhook_secret_enc, compose_yaml, \
          compose_service, container_port, healthcheck_path, exposed) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&req.project_id)
@@ -325,6 +331,7 @@ async fn create(
     .bind(repo)
     .bind(branch)
     .bind(method)
+    .bind(&build_dir)
     .bind(credential_enc)
     .bind(webhook_secret_enc)
     .bind(compose.0)
@@ -355,6 +362,8 @@ struct DeploymentConfig {
     git_repo_url: Option<String>,
     git_branch: Option<String>,
     build_method: Option<String>,
+    /// Directory inside the repository to build from; empty = the root.
+    build_dir: Option<String>,
     git_credential: Option<String>,
     compose_yaml: Option<String>,
     compose_service: Option<String>,
@@ -390,6 +399,10 @@ async fn configure_deployment(
         None
     };
 
+    let build_dir = match target {
+        "git" => validate::build_dir(req.build_dir.as_deref().unwrap_or_default())?,
+        _ => None,
+    };
     let (repo, branch, method, credential_enc, webhook_secret_enc) = if target == "git" {
         let repo = req
             .git_repo_url
@@ -479,14 +492,15 @@ async fn configure_deployment(
 
     sqlx::query(
         "UPDATE apps SET deploy_type = ?, image_name = ?, git_repo_url = ?, git_branch = ?, \
-         build_method = ?, git_credential_enc = ?, webhook_secret_enc = ?, compose_yaml = ?, \
-         compose_service = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+         build_method = ?, build_dir = ?, git_credential_enc = ?, webhook_secret_enc = ?, \
+         compose_yaml = ?, compose_service = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
     )
     .bind(target)
     .bind(image)
     .bind(repo)
     .bind(branch)
     .bind(method)
+    .bind(&build_dir)
     .bind(credential_enc)
     .bind(webhook_secret_enc)
     .bind(compose_yaml)
@@ -682,6 +696,8 @@ struct UpdateApp {
     git_repo_url: Option<String>,
     git_branch: Option<String>,
     build_method: Option<String>,
+    /// Directory inside the repository to build from; empty = the root.
+    build_dir: Option<String>,
     /// `null` removes the stored credential.
     #[serde(default, deserialize_with = "present")]
     git_credential: Option<Option<String>>,
@@ -760,6 +776,7 @@ async fn update(
     if (req.git_repo_url.is_some()
         || req.git_branch.is_some()
         || req.build_method.is_some()
+        || req.build_dir.is_some()
         || req.git_credential.is_some())
         && !is_git
     {
@@ -776,6 +793,11 @@ async fn update(
     if let Some(method) = &req.build_method {
         validate_build_method(method)?;
     }
+    let build_dir = req
+        .build_dir
+        .as_deref()
+        .map(validate::build_dir)
+        .transpose()?;
     if let Some(Some(credential)) = &req.git_credential {
         validate_credential(credential)?;
     }
@@ -965,6 +987,13 @@ async fn update(
         .bind(&id)
         .execute(&mut *tx)
         .await?;
+        if let Some(dir) = &build_dir {
+            sqlx::query("UPDATE apps SET build_dir = ? WHERE id = ?")
+                .bind(dir)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
         if let Some(credential) = &req.git_credential {
             let enc = credential
                 .as_deref()
@@ -1089,6 +1118,7 @@ async fn update(
                 || req.git_repo_url.is_some()
                 || req.git_branch.is_some()
                 || req.build_method.is_some()
+                || req.build_dir.is_some()
                 || req.compose_yaml.is_some()
                 || req.compose_service.is_some()));
     Ok(Json(UpdateResponse {

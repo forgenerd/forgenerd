@@ -45,7 +45,7 @@ macro_rules! app_columns {
         "id, project_id, node_id, name, resource_name, deploy_type, image_name, git_repo_url, git_branch, \
          build_method, compose_service, container_port, healthcheck_path, active_container_id, \
          active_deployment_id, status, exposed, memory_limit_mb, cpu_limit, health_timeout_secs, \
-         release_command, basic_auth_user, basic_auth_hash, created_at, updated_at"
+         release_command, basic_auth_user, basic_auth_hash, build_dir, created_at, updated_at"
     };
 }
 
@@ -66,6 +66,8 @@ pub struct App {
     pub git_repo_url: Option<String>,
     pub git_branch: Option<String>,
     pub build_method: Option<String>,
+    /// Git apps: directory inside the repository to build from; `None` = the root.
+    pub build_dir: Option<String>,
     pub compose_service: Option<String>,
     pub container_port: i64,
     pub healthcheck_path: Option<String>,

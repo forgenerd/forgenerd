@@ -166,6 +166,101 @@ async fn git_apps_validate_and_build() {
 }
 
 #[tokio::test]
+async fn git_apps_build_from_a_directory() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let pid = project(&t, &auth).await;
+    let git = |dir: &str| {
+        json!({
+            "project_id": pid, "name": "mono", "deploy_type": "git",
+            "git_repo_url": "https://github.com/acme/mono.git", "build_dir": dir
+        })
+    };
+    for bad in ["/etc", "../other", "apps/../../x", "apps//api"] {
+        let res = t.post("/api/v1/apps", git(bad), Some(&auth)).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{bad}: {}", res.text());
+    }
+    let res = t
+        .post("/api/v1/apps", git("./apps/api/"), Some(&auth))
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    let app_id = res.json()["id"].as_str().unwrap().to_string();
+    let detail = t
+        .get(&format!("/api/v1/apps/{app_id}"), Some(&auth))
+        .await
+        .json();
+    assert_eq!(detail["build_dir"], "apps/api");
+
+    let build_dir = |i: usize| match &t.fake.builds.lock().unwrap()[i] {
+        BuildSpec::Git { build_dir, .. } => build_dir.clone(),
+        other => panic!("{other:?}"),
+    };
+    deploy(&t, &auth, &app_id).await;
+    assert_eq!(build_dir(0).as_deref(), Some("apps/api"));
+
+    // Changing it needs a redeploy; an empty value builds from the root again.
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"build_dir": "apps/web"}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["redeploy_required"], true);
+    assert_eq!(res.json()["build_dir"], "apps/web");
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"build_dir": ""}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.json()["build_dir"], Value::Null);
+    deploy(&t, &auth, &app_id).await;
+    assert_eq!(build_dir(1), None);
+    assert_eq!(
+        t.patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"build_dir": ".."}),
+            &auth
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // The deployment settings form sets it too; other app types reject it.
+    let res = t
+        .post(
+            &format!("/api/v1/apps/{app_id}/deployment"),
+            json!({"deploy_type": "git", "git_repo_url": "https://github.com/acme/mono.git", "build_dir": "svc"}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["build_dir"], "svc");
+    let res = t
+        .post(
+            &format!("/api/v1/apps/{app_id}/deployment"),
+            json!({"deploy_type": "image", "image_name": "nginx"}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.json()["build_dir"], Value::Null);
+    assert_eq!(
+        t.patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"build_dir": "x"}),
+            &auth
+        )
+        .await
+        .status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
 async fn rollback_reuses_previous_image() {
     let t = test_app().await;
     let auth = t.admin().await;
