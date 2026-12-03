@@ -363,7 +363,7 @@ async fn execute_compose(
         alias: app.name.clone(),
         deployment_id: deployment_id.to_string(),
         compose_yaml: yaml.ok_or_else(|| AppError::validation("app has no compose_yaml"))?,
-        env: decrypt_env(state, &app.id).await?,
+        env: decrypt_env(state, &app.id, false).await?,
         expose_service: app.compose_service.clone(),
         wait_timeout_secs: COMPOSE_WAIT_SECS,
         registries: crate::registry::logins(state).await?,
@@ -451,6 +451,7 @@ async fn build_spec(state: &AppState, app: &App, deployment_id: &str) -> AppResu
             _ => BuildMethod::Dockerfile,
         },
         build_dir: app.build_dir.clone(),
+        build_env: decrypt_env(state, &app.id, true).await?,
         registries: crate::registry::logins(state).await?,
     })
 }
@@ -475,7 +476,7 @@ pub async fn container_spec(
         resource_name: app.resource_name.clone(),
         deployment_id: deployment_id.to_string(),
         image,
-        env: decrypt_env(state, &app.id).await?,
+        env: decrypt_env(state, &app.id, false).await?,
         container_port: u16::try_from(app.container_port)
             .map_err(|_| AppError::validation("invalid container_port"))?,
         volumes: sqlx::query_as::<_, Volume>(
@@ -495,11 +496,18 @@ pub async fn container_spec(
     })
 }
 
-pub async fn decrypt_env(state: &AppState, app_id: &str) -> AppResult<BTreeMap<String, String>> {
+/// The app's environment, or with `build_only` just the variables passed to builds.
+pub async fn decrypt_env(
+    state: &AppState,
+    app_id: &str,
+    build_only: bool,
+) -> AppResult<BTreeMap<String, String>> {
     let rows = sqlx::query_as::<_, EnvVarRow>(
-        "SELECT id, key, value_enc, is_secret FROM env_vars WHERE app_id = ?",
+        "SELECT id, key, value_enc, is_secret, build FROM env_vars \
+         WHERE app_id = ? AND (? = 0 OR build = 1)",
     )
     .bind(app_id)
+    .bind(build_only)
     .fetch_all(&state.db)
     .await?;
     rows.into_iter()

@@ -118,6 +118,8 @@ export interface EnvVar {
 	key: string;
 	value: string | null;
 	is_secret: boolean;
+	/** Also passed to git app builds. */
+	build: boolean;
 }
 
 export interface Volume {

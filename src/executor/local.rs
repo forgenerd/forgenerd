@@ -130,6 +130,7 @@ impl NodeExecutor for LocalDockerExecutor {
                 credential,
                 method,
                 build_dir,
+                build_env,
                 registries,
             } => {
                 if self.build_permit.available_permits() == 0 {
@@ -151,6 +152,7 @@ impl NodeExecutor for LocalDockerExecutor {
                     credential: credential.as_deref(),
                     method: *method,
                     build_dir: build_dir.as_deref(),
+                    build_env,
                     registries,
                 };
                 let output = builder::build(&self.builds_dir, &request, &log_tx)

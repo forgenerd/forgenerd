@@ -229,7 +229,7 @@ async fn deploy(
     .execute(&mut *tx)
     .await?;
     for (key, value, secret) in &env {
-        write_env(&mut tx, &state, &app_id, None, key, value, *secret).await?;
+        write_env(&mut tx, &state, &app_id, None, key, value, *secret, false).await?;
     }
     tx.commit().await?;
 

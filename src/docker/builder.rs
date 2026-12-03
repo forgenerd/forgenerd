@@ -2,6 +2,7 @@
 //! Arguments are always passed as separate argv entries, never through a shell, and
 //! credentials only travel through environment variables (argv is visible in `ps`).
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -29,6 +30,9 @@ pub struct BuildRequest<'a> {
     pub method: BuildMethod,
     /// Directory inside the repository to build from (validated relative path).
     pub build_dir: Option<&'a str>,
+    /// Variables passed to the build. Values travel only through the build tool's
+    /// environment, never argv; names are checked against the tools' own variables.
+    pub build_env: &'a BTreeMap<String, String>,
     /// Registry logins for private base images.
     pub registries: &'a [RegistryAuth],
 }
@@ -97,6 +101,13 @@ async fn clone_and_build(
         let _ = log.send(format!("building {place}")).await;
     }
 
+    if !req.build_env.is_empty() {
+        let names: Vec<&str> = req.build_env.keys().map(String::as_str).collect();
+        let _ = log
+            .send(format!("build variables: {}", names.join(", ")))
+            .await;
+    }
+
     let tag = image_tag(req.resource_name, req.deployment_id);
     let registry_config = RegistryConfig::write(builds_dir, req.registries)?;
     match req.method {
@@ -110,7 +121,10 @@ async fn clone_and_build(
             docker
                 .args(["build", "--progress=plain"])
                 .arg("--label")
-                .arg(format!("forgenerd.app_id={}", req.app_id))
+                .arg(format!("forgenerd.app_id={}", req.app_id));
+            // `--build-arg NAME` without a value reads it from docker's environment.
+            pass_build_env(&mut docker, "--build-arg", req.build_env);
+            docker
                 .args(["-t", &tag, "--"])
                 .arg(&context)
                 .env("DOCKER_BUILDKIT", "1");
@@ -124,6 +138,9 @@ async fn clone_and_build(
         BuildMethod::Railpack => {
             let mut railpack = Command::new("railpack");
             railpack.arg("build").arg(&context).args(["--name", &tag]);
+            // `--env NAME` without a value reads it from railpack's environment; railpack
+            // passes it to BuildKit as a build secret, so it is not stored in the image.
+            pass_build_env(&mut railpack, "--env", req.build_env);
             if let Some(config) = &registry_config {
                 config.apply(&mut railpack);
             }
@@ -140,6 +157,14 @@ async fn clone_and_build(
         image_ref: tag,
         commit_sha,
     })
+}
+
+/// Name each variable after `flag` and set its value in the tool's environment only:
+/// argv is visible to every user on the host (`ps`).
+fn pass_build_env(cmd: &mut Command, flag: &str, env: &BTreeMap<String, String>) {
+    for (name, value) in env {
+        cmd.arg(flag).arg(name).env(name, value);
+    }
 }
 
 /// The directory to build from. Resolved through symlinks, it must be a directory inside
@@ -296,6 +321,30 @@ pub fn builds_dir(data_dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_variable_values_stay_out_of_argv() {
+        let env = BTreeMap::from([
+            ("API_URL".to_string(), "https://api.example.com".to_string()),
+            ("TOKEN".to_string(), "s3cret".to_string()),
+        ]);
+        let mut cmd = Command::new("docker");
+        pass_build_env(&mut cmd, "--build-arg", &env);
+        let cmd = cmd.as_std();
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
+        assert_eq!(args, ["--build-arg", "API_URL", "--build-arg", "TOKEN"]);
+        let envs: Vec<_> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_str().unwrap(), v.and_then(|v| v.to_str())))
+            .collect();
+        assert_eq!(
+            envs,
+            [
+                ("API_URL", Some("https://api.example.com")),
+                ("TOKEN", Some("s3cret"))
+            ]
+        );
+    }
 
     #[tokio::test]
     async fn build_context_stays_inside_the_checkout() {

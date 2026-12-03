@@ -79,6 +79,16 @@ For a monorepo, set **Build directory** on a git app's **Deployments** tab, for 
 detection) instead of the repository root, so it can't use files outside it. Pushes to
 the branch still deploy every app that builds from that repository.
 
+Some values are needed while a git app is built rather than when it runs, such as
+`NEXT_PUBLIC_*` for Next.js or `VITE_*` for Vite. Tick **Build** next to those variables
+on the **Config** tab. With a Dockerfile they are passed as build arguments (declare them
+with `ARG NAME`); with Railpack they are available to every build step. They stay in the
+app's runtime environment too. Docker build arguments can be read back from the image
+with `docker history`, so the panel asks before passing a secret that way; Railpack
+passes them as BuildKit secrets, which aren't stored in the image. Names that would
+change the build tools themselves (`PATH`, `HOME`, proxies, and `DOCKER_*`, `BUILDKIT_*`,
+`RAILPACK_*` and similar) can't be passed.
+
 For push-to-deploy, copy the webhook URL and secret from the app's **Deployments** tab
 into your git host. Pushes to the configured branch trigger a deploy. A deploy or
 rollback that fails sends a `deploy.failed` notification naming the commit (or image)
