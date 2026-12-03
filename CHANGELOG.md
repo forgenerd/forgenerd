@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/forgenerd/forgenerd/compare/v0.17.0...v0.18.0) (2026-12-03)
+
+
+### Features
+
+* preview environments for pull requests ([#39](https://github.com/forgenerd/forgenerd/issues/39)) ([4320424](https://github.com/forgenerd/forgenerd/commit/432042412cc53e5863246850814bf89cb0d70f8f))
+
 ## [0.17.0](https://github.com/forgenerd/forgenerd/compare/v0.16.0...v0.17.0) (2026-12-03)
 
 
