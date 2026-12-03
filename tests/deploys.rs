@@ -1395,3 +1395,852 @@ async fn failed_deploys_are_notified() {
             .ends_with("; the previous version is still serving")
     );
 }
+
+/// A git app with previews to exercise, and its webhook secret.
+async fn previewed_app(t: &TestApp, auth: &str, name: &str) -> (String, String) {
+    let pid = project(t, auth).await;
+    let res = t
+        .post(
+            "/api/v1/apps",
+            json!({
+                "project_id": pid, "name": name, "deploy_type": "git",
+                "git_repo_url": "https://github.com/acme/web.git", "git_branch": "main",
+                "git_credential": "ghp_token", "container_port": 3000,
+                "volumes": [{"name": "data", "mount_path": "/data"}],
+            }),
+            Some(auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    let id = res.json()["id"].as_str().unwrap().to_string();
+    let secret = t
+        .get(&format!("/api/v1/apps/{id}/webhook"), Some(auth))
+        .await
+        .json()["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (id, secret)
+}
+
+fn github_pr(action: &str, number: i64, head_repo: &str) -> String {
+    json!({
+        "action": action,
+        "number": number,
+        "pull_request": {
+            "head": { "ref": "feature", "repo": { "full_name": head_repo } },
+            "base": { "ref": "main", "repo": { "full_name": "acme/web" } },
+        },
+    })
+    .to_string()
+}
+
+async fn github_event(t: &TestApp, app_id: &str, secret: &str, body: &str) -> Resp {
+    let signature = sign(secret, body);
+    webhook(
+        t,
+        app_id,
+        &[
+            ("x-github-event", "pull_request"),
+            ("x-hub-signature-256", &signature),
+        ],
+        body,
+    )
+    .await
+}
+
+/// Waits for a preview deleted in the background.
+async fn wait_gone(t: &TestApp, auth: &str, app_id: &str) {
+    for _ in 0..200 {
+        let res = t.get(&format!("/api/v1/apps/{app_id}"), Some(auth)).await;
+        if res.status == StatusCode::NOT_FOUND {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{app_id} was not deleted");
+}
+
+#[tokio::test]
+async fn pull_requests_get_preview_environments() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let res = t
+        .patch(
+            "/api/v1/settings",
+            json!({"root_domain": "apps.test"}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let (app_id, secret) = previewed_app(&t, &auth, "web").await;
+    let app_url = format!("/api/v1/apps/{app_id}");
+    let res = t
+        .patch(
+            &app_url,
+            json!({"env": {"PROD_ONLY": {"value": "prod"}}}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+
+    // Preview variables: secrets are write-only, like the app's own.
+    let res = t
+        .patch(
+            &format!("{app_url}/preview-env"),
+            json!({
+                "DATABASE_URL": {"value": "postgres://preview"},
+                "MODE": {"value": "preview", "is_secret": false, "build": true},
+            }),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let template = t
+        .get(&format!("{app_url}/preview-env"), Some(&auth))
+        .await
+        .json();
+    assert_eq!(
+        template,
+        json!([
+            {"key": "DATABASE_URL", "value": null, "is_secret": true, "build": false},
+            {"key": "MODE", "value": "preview", "is_secret": false, "build": true},
+        ])
+    );
+
+    // Off by default, and never for forks.
+    let res = github_event(&t, &app_id, &secret, &github_pr("opened", 7, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert!(res.json()["ignored"].is_string());
+    let res = t
+        .patch(&app_url, json!({"previews_enabled": true}), &auth)
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["previews_enabled"], true);
+    let res = github_event(&t, &app_id, &secret, &github_pr("opened", 7, "fork/web")).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let res = github_event(&t, &app_id, &secret, &github_pr("labeled", 7, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    let bad = github_pr("opened", 7, "acme/web");
+    let res = webhook(
+        &t,
+        &app_id,
+        &[
+            ("x-github-event", "pull_request"),
+            ("x-hub-signature-256", &sign("wrong", &bad)),
+        ],
+        &bad,
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+    assert!(
+        t.get("/api/v1/apps", Some(&auth)).await.json()[1].is_null(),
+        "no preview yet"
+    );
+
+    let res = github_event(&t, &app_id, &secret, &github_pr("opened", 7, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    let preview_id = res.json()["preview_id"].as_str().unwrap().to_string();
+    let dep = res.json()["deployment_id"].as_str().unwrap().to_string();
+    assert_eq!(t.wait_deployment(&dep, &auth).await["status"], "healthy");
+
+    let preview_url = format!("/api/v1/apps/{preview_id}");
+    let preview = t.get(&preview_url, Some(&auth)).await.json();
+    assert_eq!(preview["name"], "web-pr-7");
+    assert_eq!(preview["preview_of"], app_id.as_str());
+    assert_eq!(preview["pr_number"], 7);
+    assert_eq!(preview["git_branch"], "feature");
+    assert_eq!(preview["container_port"], 3000);
+    assert_eq!(
+        preview["env"],
+        json!([
+            {"key": "DATABASE_URL", "value": null, "is_secret": true, "build": false},
+            {"key": "MODE", "value": "preview", "is_secret": false, "build": true},
+        ]),
+        "preview variables, never the app's own"
+    );
+    assert_eq!(preview["volumes"][0]["mount_path"], "/data");
+    let spec = t
+        .fake
+        .started()
+        .into_iter()
+        .find(|s| s.deployment_id == dep)
+        .unwrap();
+    assert_eq!(spec.env["DATABASE_URL"], "postgres://preview");
+    assert!(!spec.env.contains_key("PROD_ONLY"));
+    // Volumes are named after the preview, so it starts with empty ones.
+    assert_eq!(spec.resource_name, "web-pr-7");
+    assert_eq!(spec.volumes[0].mount_path, "/data");
+    let build = t.fake.builds.lock().unwrap().last().cloned().unwrap();
+    match build {
+        BuildSpec::Git {
+            branch,
+            credential,
+            build_env,
+            ..
+        } => {
+            assert_eq!(branch, "feature");
+            assert_eq!(credential.as_deref(), Some("ghp_token"));
+            assert_eq!(build_env.get("MODE").map(String::as_str), Some("preview"));
+        }
+        other => panic!("unexpected build {other:?}"),
+    }
+
+    // The preview is behind the app's password, and follows its changes.
+    let route = |t: &TestApp| {
+        t.fake
+            .proxy()
+            .routes
+            .into_iter()
+            .find(|r| r.hostnames == ["web-pr-7.apps.test"])
+            .expect("preview route")
+    };
+    assert_eq!(route(&t).basic_auth, None);
+    let res = t
+        .patch(
+            &app_url,
+            json!({"basic_auth": {"username": "admin", "password": "correct horse"}}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(route(&t).basic_auth.unwrap().username, "admin");
+    let res = t.patch(&app_url, json!({"basic_auth": null}), &auth).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(route(&t).basic_auth, None);
+
+    // The pull request owns the preview's name, branch and password.
+    for body in [
+        json!({"name": "other"}),
+        json!({"git_branch": "main"}),
+        json!({"previews_enabled": true}),
+        json!({"max_previews": 5}),
+        json!({"basic_auth": {"username": "a", "password": "correct horse"}}),
+    ] {
+        let res = t.patch(&preview_url, body.clone(), &auth).await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(
+        t.get(&format!("{preview_url}/webhook"), Some(&auth))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        t.get(&format!("{preview_url}/preview-env"), Some(&auth))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+
+    // New commits redeploy the same preview.
+    let res = github_event(
+        &t,
+        &app_id,
+        &secret,
+        &github_pr("synchronize", 7, "acme/web"),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    assert_eq!(res.json()["preview_id"], preview_id.as_str());
+    let dep2 = res.json()["deployment_id"].as_str().unwrap().to_string();
+    assert_ne!(dep2, dep);
+    assert_eq!(t.wait_deployment(&dep2, &auth).await["status"], "healthy");
+
+    let names = |list: Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        names(t.get("/api/v1/apps", Some(&auth)).await.json()),
+        ["web", "web-pr-7"]
+    );
+    assert_eq!(
+        names(
+            t.get("/api/v1/apps?previews=false", Some(&auth))
+                .await
+                .json()
+        ),
+        ["web"]
+    );
+    assert_eq!(
+        names(
+            t.get(&format!("/api/v1/apps?preview_of={app_id}"), Some(&auth))
+                .await
+                .json()
+        ),
+        ["web-pr-7"]
+    );
+
+    // Closing the pull request deletes the preview with its container and volumes.
+    let res = github_event(&t, &app_id, &secret, &github_pr("closed", 7, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    wait_gone(&t, &auth, &preview_id).await;
+    assert!(t.fake.removed().contains(&fake_container_id(&dep2)));
+    assert!(
+        t.fake
+            .removed_volumes
+            .lock()
+            .unwrap()
+            .contains(&"forgenerd-web-pr-7-data".to_string())
+    );
+    assert!(
+        t.fake
+            .proxy()
+            .routes
+            .iter()
+            .all(|r| r.hostnames != ["web-pr-7.apps.test"])
+    );
+    assert_eq!(t.get(&app_url, Some(&auth)).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn previews_from_gitlab_and_gitea_are_limited_and_go_with_their_app() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let (app_id, secret) = previewed_app(&t, &auth, "shop").await;
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"previews_enabled": true}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+
+    let gitlab = |action: &str, iid: i64, oldrev: Option<&str>| {
+        let mut attrs = json!({
+            "iid": iid, "action": action, "source_branch": format!("mr-{iid}"),
+            "source_project_id": 5, "target_project_id": 5,
+        });
+        if let Some(rev) = oldrev {
+            attrs["oldrev"] = json!(rev);
+        }
+        json!({"object_kind": "merge_request", "object_attributes": attrs}).to_string()
+    };
+    let send = |body: String| {
+        let t = &t;
+        let app_id = &app_id;
+        let secret = &secret;
+        async move {
+            webhook(
+                t,
+                app_id,
+                &[
+                    ("x-gitlab-event", "Merge Request Hook"),
+                    ("x-gitlab-token", secret),
+                ],
+                &body,
+            )
+            .await
+        }
+    };
+
+    let mut previews = Vec::new();
+    for iid in 1..=3 {
+        let res = send(gitlab("open", iid, None)).await;
+        assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+        previews.push(res.json()["preview_id"].as_str().unwrap().to_string());
+        let dep = res.json()["deployment_id"].as_str().unwrap().to_string();
+        t.wait_deployment(&dep, &auth).await;
+    }
+    let res = send(gitlab("open", 4, None)).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["ignored"], "preview limit reached");
+    // The limit is per app.
+    for max in [0, 21] {
+        let res = t
+            .patch(
+                &format!("/api/v1/apps/{app_id}"),
+                json!({"max_previews": max}),
+                &auth,
+            )
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{max}");
+    }
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"max_previews": 4}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["max_previews"], 4);
+    let res = send(gitlab("open", 4, None)).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    t.wait_deployment(res.json()["deployment_id"].as_str().unwrap(), &auth)
+        .await;
+    // Title and label edits do not redeploy; new commits do.
+    let before = t.deployment_ids(&previews[0]).await.len();
+    let res = send(gitlab("update", 1, None)).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(t.deployment_ids(&previews[0]).await.len(), before);
+    let res = send(gitlab("update", 1, Some("abc123"))).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    t.wait_deployment(res.json()["deployment_id"].as_str().unwrap(), &auth)
+        .await;
+
+    // Merging deletes the preview and frees its slot.
+    let res = send(gitlab("merge", 1, None)).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    wait_gone(&t, &auth, &previews[0]).await;
+
+    // Gitea signs the body without the `sha256=` prefix and says `synchronized`.
+    let body = json!({
+        "action": "synchronized",
+        "number": 5,
+        "pull_request": {
+            "head": { "ref": "gitea-branch", "repo": { "full_name": "acme/web" } },
+            "base": { "ref": "main", "repo": { "full_name": "acme/web" } },
+        },
+    })
+    .to_string();
+    let signature = sign(&secret, &body);
+    let res = webhook(
+        &t,
+        &app_id,
+        &[
+            ("x-gitea-event", "pull_request"),
+            ("x-gitea-signature", signature.trim_start_matches("sha256=")),
+        ],
+        &body,
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    let gitea_preview = res.json()["preview_id"].as_str().unwrap().to_string();
+    t.wait_deployment(res.json()["deployment_id"].as_str().unwrap(), &auth)
+        .await;
+    assert_eq!(
+        t.get(&format!("/api/v1/apps/{gitea_preview}"), Some(&auth))
+            .await
+            .json()["git_branch"],
+        "gitea-branch"
+    );
+
+    // Deleting the app deletes its previews first, with their volumes.
+    let res = t.delete(&format!("/api/v1/apps/{app_id}"), &auth).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT, "{}", res.text());
+    assert!(t.get("/api/v1/apps", Some(&auth)).await.json()[0].is_null());
+    let removed = t.fake.removed_volumes.lock().unwrap().clone();
+    for name in ["shop-pr-2", "shop-pr-3", "shop-pr-4", "shop-pr-5"] {
+        assert!(
+            removed.contains(&format!("forgenerd-{name}-data")),
+            "{name}: {removed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn previews_need_a_git_app() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let pid = project(&t, &auth).await;
+    let res = t
+        .post(
+            "/api/v1/apps",
+            json!({"project_id": pid, "name": "img", "deploy_type": "image", "image_name": "nginx"}),
+            Some(&auth),
+        )
+        .await;
+    let id = res.json()["id"].as_str().unwrap().to_string();
+    for body in [
+        json!({"previews_enabled": true}),
+        json!({"max_previews": 5}),
+    ] {
+        let res = t
+            .patch(&format!("/api/v1/apps/{id}"), body.clone(), &auth)
+            .await;
+        assert_eq!(res.status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(
+        t.get(&format!("/api/v1/apps/{id}/preview-env"), Some(&auth))
+            .await
+            .status,
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_pull_requests_respect_the_preview_limit() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let (app_id, secret) = previewed_app(&t, &auth, "burst").await;
+    let res = t
+        .patch(
+            &format!("/api/v1/apps/{app_id}"),
+            json!({"previews_enabled": true, "max_previews": 2}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+
+    let open = |n: i64| {
+        let t = &t;
+        let app_id = &app_id;
+        let secret = &secret;
+        async move { github_event(t, app_id, secret, &github_pr("opened", n, "acme/web")).await }
+    };
+    // Five new pull requests at once, plus the same one delivered twice.
+    let results = tokio::join!(open(1), open(2), open(3), open(4), open(5), open(1));
+    let results = [
+        results.0, results.1, results.2, results.3, results.4, results.5,
+    ];
+    let accepted = results
+        .iter()
+        .filter(|r| r.status == StatusCode::ACCEPTED)
+        .count();
+    assert!(
+        results
+            .iter()
+            .all(|r| r.status == StatusCode::ACCEPTED || r.status == StatusCode::OK),
+        "{:?}",
+        results.iter().map(Resp::text).collect::<Vec<_>>()
+    );
+    let previews = t
+        .get(&format!("/api/v1/apps?preview_of={app_id}"), Some(&auth))
+        .await
+        .json();
+    assert_eq!(previews.as_array().unwrap().len(), 2, "{previews}");
+    assert!(accepted >= 2);
+}
+
+#[tokio::test]
+async fn previews_that_cannot_be_checked_are_deleted_when_idle() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let pid = project(&t, &auth).await;
+    // Nothing listens there, so the git host can't be asked about the pull requests.
+    let res = t
+        .post(
+            "/api/v1/apps",
+            json!({
+                "project_id": pid, "name": "quiet", "deploy_type": "git",
+                "git_repo_url": "https://127.0.0.1:9/acme/web.git", "git_branch": "main",
+                "volumes": [{"name": "data", "mount_path": "/data"}],
+            }),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    let app_id = res.json()["id"].as_str().unwrap().to_string();
+    let secret = t
+        .get(&format!("/api/v1/apps/{app_id}/webhook"), Some(&auth))
+        .await
+        .json()["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    t.patch(
+        &format!("/api/v1/apps/{app_id}"),
+        json!({"previews_enabled": true}),
+        &auth,
+    )
+    .await;
+
+    let mut previews = Vec::new();
+    for n in [1, 2] {
+        let body = github_pr("opened", n, "acme/web");
+        let signature = sign(&secret, &body);
+        let res = webhook(
+            &t,
+            &app_id,
+            &[
+                ("x-gitea-event", "pull_request"),
+                ("x-github-event", "pull_request"),
+                ("x-gitea-signature", signature.trim_start_matches("sha256=")),
+            ],
+            &body,
+        )
+        .await;
+        assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+        t.wait_deployment(res.json()["deployment_id"].as_str().unwrap(), &auth)
+            .await;
+        previews.push(res.json()["preview_id"].as_str().unwrap().to_string());
+    }
+    let host: Option<String> = sqlx::query_scalar("SELECT pr_host FROM apps WHERE id = ?")
+        .bind(&previews[0])
+        .fetch_one(&t.state.db)
+        .await
+        .unwrap();
+    assert_eq!(host.as_deref(), Some("gitea"));
+
+    // Recently deployed previews stay, whatever the host says.
+    assert_eq!(forgenerd::api::previews::sweep(&t.state).await.unwrap(), 0);
+
+    // PR 1's preview was last deployed longer ago than the idle window.
+    let ago = format!("-{} days", forgenerd::api::previews::IDLE_DAYS + 1);
+    for query in [
+        "UPDATE deployments SET started_at = datetime('now', ?) WHERE app_id = ?",
+        "UPDATE apps SET created_at = datetime('now', ?) WHERE id = ?",
+    ] {
+        sqlx::query(query)
+            .bind(&ago)
+            .bind(&previews[0])
+            .execute(&t.state.db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(forgenerd::api::previews::sweep(&t.state).await.unwrap(), 1);
+    assert_eq!(
+        t.get(&format!("/api/v1/apps/{}", previews[0]), Some(&auth))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    assert!(
+        t.fake
+            .removed_volumes
+            .lock()
+            .unwrap()
+            .contains(&"forgenerd-quiet-pr-1-data".to_string())
+    );
+    assert_eq!(
+        t.get(&format!("/api/v1/apps/{}", previews[1]), Some(&auth))
+            .await
+            .status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn previews_need_an_access_token_rather_than_a_deploy_key() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let pid = project(&t, &auth).await;
+    let key =
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n-----END OPENSSH PRIVATE KEY-----\n";
+    let res = t
+        .post(
+            "/api/v1/apps",
+            json!({
+                "project_id": pid, "name": "private", "deploy_type": "git",
+                "git_repo_url": "git@github.com:acme/private.git", "git_credential": key,
+            }),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    assert_eq!(res.json()["previews_enabled"], false, "previews start off");
+    let id = res.json()["id"].as_str().unwrap().to_string();
+    let url = format!("/api/v1/apps/{id}");
+
+    let res = t
+        .patch(&url, json!({"previews_enabled": true}), &auth)
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.text());
+    assert!(res.text().contains("access token"), "{}", res.text());
+
+    // Replacing the key with a token in the same change is allowed.
+    let res = t
+        .patch(
+            &url,
+            json!({"previews_enabled": true, "git_credential": "github_pat_123"}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+
+    // While previews are on, a deploy key can't come back by either route.
+    let res = t.patch(&url, json!({"git_credential": key}), &auth).await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.text());
+    let res = t
+        .post(
+            &format!("{url}/deployment"),
+            json!({
+                "deploy_type": "git", "git_repo_url": "git@github.com:acme/private.git",
+                "git_credential": key,
+            }),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST, "{}", res.text());
+    // Saving the method again without a new credential keeps the token.
+    let res = t
+        .post(
+            &format!("{url}/deployment"),
+            json!({"deploy_type": "git", "git_repo_url": "https://github.com/acme/private.git"}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+
+    // With previews off, the key is accepted again.
+    let res = t
+        .patch(
+            &url,
+            json!({"previews_enabled": false, "git_credential": key}),
+            &auth,
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+}
+
+/// Waits until `check` holds, polling the API.
+async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..300 {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test]
+async fn reopening_while_the_preview_is_deleted_makes_a_new_one() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let (app_id, secret) = previewed_app(&t, &auth, "flip").await;
+    t.patch(
+        &format!("/api/v1/apps/{app_id}"),
+        json!({"previews_enabled": true}),
+        &auth,
+    )
+    .await;
+
+    // A build of the preview is running, so deleting it has to wait.
+    let hold = t.fake.hold_builds.lock().await;
+    let res = github_event(&t, &app_id, &secret, &github_pr("opened", 7, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    let old = res.json()["preview_id"].as_str().unwrap().to_string();
+    let dep = res.json()["deployment_id"].as_str().unwrap().to_string();
+    eventually("the build to start", || async {
+        t.get(&format!("/api/v1/deployments/{dep}"), Some(&auth))
+            .await
+            .json()["status"]
+            == "building"
+    })
+    .await;
+
+    let res = github_event(&t, &app_id, &secret, &github_pr("closed", 7, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    // Answered at once, without waiting for the build or the deletion.
+    let res = github_event(&t, &app_id, &secret, &github_pr("reopened", 7, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    assert_eq!(res.json()["pending"], 7);
+    drop(hold);
+
+    // The old preview goes, then a new one is made for the reopened pull request.
+    wait_gone(&t, &auth, &old).await;
+    let url = format!("/api/v1/apps?preview_of={app_id}");
+    eventually("the new preview", || async {
+        let list = t.get(&url, Some(&auth)).await.json();
+        list[0]["pr_number"] == 7 && list[0]["last_deployment"]["status"] == "healthy"
+    })
+    .await;
+    let list = t.get(&url, Some(&auth)).await.json();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_ne!(list[0]["id"], old.as_str());
+}
+
+#[tokio::test]
+async fn preview_names_fit_and_avoid_taken_names() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let long = "a".repeat(60);
+    let (app_id, secret) = previewed_app(&t, &auth, &long).await;
+    t.patch(
+        &format!("/api/v1/apps/{app_id}"),
+        json!({"previews_enabled": true, "max_previews": 3}),
+        &auth,
+    )
+    .await;
+    let res = github_event(&t, &app_id, &secret, &github_pr("opened", 12, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    let preview = res.json()["preview_id"].as_str().unwrap().to_string();
+    let name = t
+        .get(&format!("/api/v1/apps/{preview}"), Some(&auth))
+        .await
+        .json()["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(name, format!("{}-pr-12", "a".repeat(57)));
+
+    // Another app already has the name a preview would get.
+    let (web_id, web_secret) = previewed_app(&t, &auth, "web").await;
+    let pid = project(&t, &auth).await;
+    let res = t
+        .post(
+            "/api/v1/apps",
+            json!({"project_id": pid, "name": "web-pr-3", "deploy_type": "image", "image_name": "nginx"}),
+            Some(&auth),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED, "{}", res.text());
+    t.patch(
+        &format!("/api/v1/apps/{web_id}"),
+        json!({"previews_enabled": true}),
+        &auth,
+    )
+    .await;
+    let res = github_event(
+        &t,
+        &web_id,
+        &web_secret,
+        &github_pr("opened", 3, "acme/web"),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    let preview = res.json()["preview_id"].as_str().unwrap().to_string();
+    let name = t
+        .get(&format!("/api/v1/apps/{preview}"), Some(&auth))
+        .await
+        .json()["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        name.starts_with("web-pr-3-") && name.len() == "web-pr-3-".len() + 4,
+        "{name}"
+    );
+}
+
+#[tokio::test]
+async fn previews_turned_off_keep_following_their_pull_requests() {
+    let t = test_app().await;
+    let auth = t.admin().await;
+    let (app_id, secret) = previewed_app(&t, &auth, "off").await;
+    let app_url = format!("/api/v1/apps/{app_id}");
+    t.patch(&app_url, json!({"previews_enabled": true}), &auth)
+        .await;
+    let res = github_event(&t, &app_id, &secret, &github_pr("opened", 1, "acme/web")).await;
+    let preview = res.json()["preview_id"].as_str().unwrap().to_string();
+    t.wait_deployment(res.json()["deployment_id"].as_str().unwrap(), &auth)
+        .await;
+    t.patch(&app_url, json!({"previews_enabled": false}), &auth)
+        .await;
+
+    // New commits still redeploy the existing preview...
+    let res = github_event(
+        &t,
+        &app_id,
+        &secret,
+        &github_pr("synchronize", 1, "acme/web"),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    assert_eq!(res.json()["preview_id"], preview.as_str());
+    t.wait_deployment(res.json()["deployment_id"].as_str().unwrap(), &auth)
+        .await;
+    // ...but new pull requests get none.
+    let res = github_event(&t, &app_id, &secret, &github_pr("opened", 2, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["ignored"], "previews are off for this app");
+
+    // Closing a pull request without a preview says so.
+    let res = github_event(&t, &app_id, &secret, &github_pr("closed", 2, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text());
+    assert_eq!(res.json()["ignored"], "this pull request has no preview");
+    let res = github_event(&t, &app_id, &secret, &github_pr("closed", 1, "acme/web")).await;
+    assert_eq!(res.status, StatusCode::ACCEPTED, "{}", res.text());
+    wait_gone(&t, &auth, &preview).await;
+}

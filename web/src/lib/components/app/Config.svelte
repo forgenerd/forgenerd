@@ -3,16 +3,15 @@
 	import { onMount, untrack } from 'svelte';
 	import { get, patch, queueRedeploy, errorMessage, type AppDetail, type ComposeService } from '#lib/api.ts';
 	import { notify } from '#lib/toast.svelte.ts';
-	import { parseDotenv } from '#lib/dotenv.ts';
+	import { envRows, envPatch, secretsIntoImage, type EnvRow } from '#lib/envRows.ts';
 	import Confirm from '#lib/components/Confirm.svelte';
+	import EnvEditor from './EnvEditor.svelte';
 
 	let { app: live, onsaved }: { app: AppDetail; onsaved: () => void | Promise<void> } = $props();
 	// The form edits a snapshot; the parent remounts this component after each save.
 	const app = untrack(() => live);
 
-	type EnvRow = { key: string; value: string; secret: boolean; build: boolean; stored: boolean; storedSecret: boolean };
-	const initialEnv = (): EnvRow[] =>
-		app.env.map((e) => ({ key: e.key, value: e.value ?? '', secret: e.is_secret, build: e.build, stored: true, storedSecret: e.is_secret }));
+	const initialEnv = (): EnvRow[] => envRows(app.env);
 	// Only git apps are built by forgenerd.
 	const builds = app.deploy_type === 'git';
 
@@ -62,49 +61,6 @@
 	let busy = $state(false);
 	let error = $state('');
 
-	function addEnv() {
-		env.push({ key: '', value: '', secret: true, build: false, stored: false, storedSecret: false });
-	}
-	function removeEnv(i: number) {
-		env.splice(i, 1);
-	}
-
-	// Pasting a .env file fills in the rows; nothing is saved until Save changes.
-	let pasting = $state(false);
-	let pasted = $state('');
-	let pasteSecret = $state(true);
-	let pasteErrors = $state<string[]>([]);
-	function closePaste() {
-		pasting = false;
-		pasted = '';
-		pasteErrors = [];
-	}
-	function applyPaste() {
-		const { vars, errors } = parseDotenv(pasted);
-		pasteErrors = errors;
-		if (errors.length) return;
-		if (vars.size === 0) {
-			pasteErrors = ['No variables found.'];
-			return;
-		}
-		let added = 0;
-		let updated = 0;
-		env = env.filter((row) => row.key.trim() || row.value);
-		for (const [key, value] of vars) {
-			const row = env.find((r) => r.key.trim() === key);
-			if (row) {
-				row.value = value;
-				row.secret = pasteSecret;
-				updated++;
-			} else {
-				env.push({ key, value, secret: pasteSecret, build: false, stored: false, storedSecret: false });
-				added++;
-			}
-		}
-		closePaste();
-		const parts = [added && `${added} added`, updated && `${updated} updated`].filter(Boolean).join(', ');
-		notify(`${parts}. Save changes to apply.`);
-	}
 	function cancel() {
 		port = app.container_port;
 		health = app.healthcheck_path ?? '/';
@@ -118,48 +74,9 @@
 		error = '';
 	}
 
-	type EnvChange = { value?: string; is_secret?: boolean; build?: boolean } | null;
-	function environmentPatch(): Record<string, EnvChange> {
-		const rows = new Map<string, EnvRow>();
-		for (const row of env) {
-			const key = row.key.trim();
-			if (key) rows.set(key, row);
-		}
-
-		const envPatch: Record<string, EnvChange> = {};
-		for (const original of app.env) {
-			const row = rows.get(original.key);
-			if (!row) {
-				envPatch[original.key] = null;
-				continue;
-			}
-			// A stored secret with an empty field keeps its value; only its build flag can change.
-			if (row.storedSecret && row.value === '') {
-				if (row.build !== original.build) envPatch[original.key] = { build: row.build };
-				continue;
-			}
-			if (original.value !== null && original.value === row.value && original.is_secret === row.secret && original.build === row.build) continue;
-			envPatch[original.key] = { value: row.value, is_secret: row.secret, build: row.build };
-		}
-		for (const [key, row] of rows) {
-			if (!app.env.some((original) => original.key === key)) {
-				envPatch[key] = { value: row.value, is_secret: row.secret, build: row.build };
-			}
-		}
-		return envPatch;
-	}
-
-	// Docker build args can be read back from the image (`docker history`); Railpack
-	// passes them as build secrets instead.
 	let exposeOpen = $state(false);
 	let exposed = $state<string[]>([]);
-	function secretsGoingIntoImage(): string[] {
-		if (!builds || app.build_method === 'railpack') return [];
-		return env
-			.filter((row) => row.key.trim() && row.secret && row.build)
-			.filter((row) => !app.env.some((o) => o.key === row.key.trim() && o.build && o.is_secret))
-			.map((row) => row.key.trim());
-	}
+	const secretsGoingIntoImage = () => (builds ? secretsIntoImage(app.env, env, app.build_method) : []);
 
 	async function save(e: SubmitEvent) {
 		e.preventDefault();
@@ -183,8 +100,8 @@
 			if (parsed(cpus) !== app.cpu_limit) body.cpu_limit = parsed(cpus);
 			if ((release.trim() || null) !== app.release_command) body.release_command = release.trim() || null;
 		}
-		const envPatch = environmentPatch();
-		if (Object.keys(envPatch).length) body.env = envPatch;
+		const changes = envPatch(app.env, env);
+		if (Object.keys(changes).length) body.env = changes;
 		const nextVolumes = volumes
 			.map((v) => ({ name: v.name.trim(), mount_path: v.mount_path.trim() }))
 			.filter((v) => v.name && v.mount_path);
@@ -231,74 +148,7 @@
 	</section>
 {:else}
 	<form class="grid w-full max-w-none gap-6" onsubmit={save}>
-		<section class="panel">
-			<div class="panel-head">
-				<h2>Environment variables</h2>
-				<div class="flex gap-2">
-					<button type="button" class="btn btn-sm" onclick={() => (pasting ? closePaste() : (pasting = true))} aria-expanded={pasting}>
-						<Icon name="description" size={17} /> Paste .env
-					</button>
-					<button type="button" class="btn btn-sm" onclick={addEnv}><Icon name="add" size={17} /> Add</button>
-				</div>
-			</div>
-			{#if pasting}
-				<div class="grid gap-3 border-b border-line px-5 py-4">
-					<label>
-						<span class="label">Contents of a .env file</span>
-						<textarea
-							class="input mono" rows="6"
-							bind:value={pasted}
-							placeholder={'DATABASE_URL=postgres://user:pass@main-db:5432/app\nNODE_ENV=production'}
-							spellcheck="false"
-							autocomplete="off"
-						></textarea>
-						<span class="mt-1 block text-xs text-muted">Existing variables with the same name are replaced. Comments and <code>export</code> are ignored.</span>
-					</label>
-					{#if pasteErrors.length}
-						<ul role="alert" class="rounded-md bg-bad-soft px-3 py-2 text-[13px] text-bad">
-							{#each pasteErrors as message (message)}<li>{message}</li>{/each}
-						</ul>
-					{/if}
-					<div class="flex flex-wrap items-center gap-3">
-						<button type="button" class="btn btn-sm btn-primary" onclick={applyPaste} disabled={!pasted.trim()}>Add variables</button>
-						<button type="button" class="btn btn-sm btn-ghost" onclick={closePaste}>Cancel</button>
-						<label class="flex items-center gap-1.5 text-xs text-muted">
-							<input type="checkbox" bind:checked={pasteSecret} />
-							<Icon name="lock" size={14} /> Mark as secret
-						</label>
-					</div>
-				</div>
-			{/if}
-			<div class="divide-y divide-line">
-				{#each env as row, i (i)}
-					<div class="grid items-center gap-2 px-5 py-2.5 {builds ? 'sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto_auto]' : 'sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_auto_auto]'}">
-						<input class="input mono" bind:value={row.key} placeholder="NAME" readonly={row.stored} aria-label="Variable name" spellcheck="false" />
-						<input
-							class="input mono"
-							type={row.secret ? 'password' : 'text'}
-							bind:value={row.value}
-							placeholder={row.stored && row.storedSecret ? 'stored · type to replace' : 'value'}
-							aria-label="Value of {row.key || 'new variable'}"
-							autocomplete="off"
-							spellcheck="false"
-						/>
-						{#if builds}
-							<label class="flex items-center gap-1.5 text-xs text-muted" title="Also pass to the build">
-								<input type="checkbox" bind:checked={row.build} />
-								<Icon name="build" size={14} /> Build
-							</label>
-						{/if}
-						<label class="flex items-center gap-1.5 text-xs text-muted" title="Secret values are write-only">
-							<input type="checkbox" bind:checked={row.secret} disabled={row.stored && row.storedSecret && row.value === ''} />
-							<Icon name="lock" size={14} /> Secret
-						</label>
-						<button type="button" class="btn btn-ghost btn-sm btn-icon" aria-label="Remove {row.key}" onclick={() => removeEnv(i)}><Icon name="close" size={18} /></button>
-					</div>
-				{:else}
-					<p class="px-5 py-6 text-center text-[13px] text-muted">No environment variables.</p>
-				{/each}
-			</div>
-		</section>
+		<EnvEditor bind:rows={env} {builds} />
 
 		<section class="panel">
 			<div class="panel-head"><h2>Runtime</h2></div>

@@ -223,7 +223,11 @@
 	<div class="border-t border-line px-5 pt-4 pb-2">
 		<h3 class="label mb-0">Password protection</h3>
 	</div>
-	{#if !authEditing && app.basic_auth_user}
+	{#if app.preview_of}
+		<p class="flex items-center gap-1.5 px-5 py-3 text-[13px] text-muted">
+			<Icon name="lock" size={18} class="shrink-0" /> Same as <a class="link" href="/apps/{app.preview_of}?tab=domains">the app it previews</a>
+		</p>
+	{:else if !authEditing && app.basic_auth_user}
 		<div class="flex flex-wrap items-center gap-3 px-5 py-3">
 			<p class="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
 				<Icon name="lock" size={18} class="shrink-0 text-muted" />

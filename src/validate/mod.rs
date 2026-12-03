@@ -380,6 +380,17 @@ pub fn cpu_limit(value: f64) -> AppResult<()> {
     }
 }
 
+/// Previews per app: each one is a full build and container on the node.
+pub fn max_previews(value: i64) -> AppResult<()> {
+    if (1..=20).contains(&value) {
+        Ok(())
+    } else {
+        Err(AppError::validation(
+            "max_previews must be between 1 and 20",
+        ))
+    }
+}
+
 pub fn health_timeout_secs(value: i64) -> AppResult<()> {
     if (5..=900).contains(&value) {
         Ok(())

@@ -126,7 +126,8 @@
 	let reveal = $state(false);
 	$effect(() => {
 		const type = app.deploy_type;
-		if (type === 'draft' || hookFor === type) return;
+		// Previews deploy from their app's webhook.
+		if (type === 'draft' || app.preview_of || hookFor === type) return;
 		hookFor = type;
 		get<Hook>(`/apps/${app.id}/webhook`).then((h) => (hook = h)).catch(() => {});
 		get<Settings>('/settings').then((s) => (panelDomain = s.panel_domain)).catch(() => {});
@@ -319,6 +320,7 @@
 	{/if}
 </section>
 
+{#if !app.preview_of}
 <section class="panel mb-6">
 	<div class="panel-head"><h2>Deployment method</h2></div>
 	<form class="grid gap-4 p-5" onsubmit={saveDeploymentConfig}>
@@ -384,7 +386,7 @@
 	{#if hook && app.deploy_type !== 'draft'}
 		<div class="border-t border-line p-5">
 			<h2 class="text-[14px] font-semibold">{app.deploy_type === 'git' ? 'Deploy on push' : 'Deploy from CI'}</h2>
-			{#if app.deploy_type === 'git'}<p class="mt-1 text-[13px] text-muted">Pushes to <code>{hook.branch}</code> deploy automatically.</p>{/if}
+			{#if app.deploy_type === 'git'}<p class="mt-1 text-[13px] text-muted">Pushes to <code>{hook.branch}</code> deploy automatically.{#if app.previews_enabled} Pull request events deploy previews.{/if}</p>{/if}
 			{#if !reachable}
 				<p class="mt-3 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[13px]">
 					<span class="font-medium text-warn">{app.deploy_type === 'git' ? "Your git host can't reach this URL." : "CI can't reach this URL."}</span>
@@ -423,6 +425,7 @@
 		</div>
 	{/if}
 </section>
+{/if}
 
 <Confirm bind:open={rotateOpen} title="Rotate the secret?" confirmLabel="Rotate secret" danger busy={rotateBusy} onconfirm={rotateSecret}>
 	A new secret replaces the current one right away. {app.deploy_type === 'git' ? "Your git host's push webhook and any CI job" : 'Any CI job'} using the old secret can't deploy until you give it the new one.

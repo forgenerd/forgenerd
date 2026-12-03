@@ -147,6 +147,41 @@ serving. Its internal address changes too, so update apps that connect to it by 
 name. Containers, volumes and backups keep their original names, so that name stays
 reserved for this app.
 
+### Preview environments
+
+A git app can deploy a preview of each open pull request (merge request on GitLab):
+
+1. On the app's **Previews** tab, tick **Enabled**. Previews are off until you do. An
+   app that clones a private repository with a deploy key needs an access token instead
+   (set on the **Deployments** tab), so the panel can ask the git host about its pull
+   requests. A read-only token is enough; on GitHub, a fine-grained token with Contents
+   and Pull requests set to read.
+2. On your git host, add pull request events to the app's existing webhook: **Pull
+   requests** on GitHub and Gitea, **Merge request events** on GitLab.
+3. Set **Preview variables** on the same tab, for example a separate `DATABASE_URL`.
+   Previews never get the app's own variables, so production secrets stay out of them.
+
+Opening a pull request creates an app named `<app>-pr-<number>` that builds the pull
+request's branch, served at `<app>-pr-<number>.example.com` when a root domain is set.
+New commits redeploy it, and closing or merging the pull request deletes it with its
+volumes. It copies the app's build settings, port, health check, limits, release command
+and volume mount paths, but starts with empty volumes, no custom domains and no jobs.
+It uses the app's password, if it has one.
+
+Previews are only made for pull requests from the same repository, never from forks,
+and an app runs at most 3 at a time: further pull requests get one when another closes.
+Change the number (1 to 20) next to **Enabled**; each preview is a full build and
+container on the server, so raise it with the app's size and memory limit in mind.
+Previews keep the settings and variables they were created with: close and reopen the
+pull request, or delete the preview, to pick up changes. Turning previews off keeps the
+existing ones until their pull requests close, and deleting the app deletes its previews.
+
+If a close event never arrives, for example because the panel was down, an hourly check
+asks the git host's API about each preview's pull request and deletes previews of closed
+ones. It uses the app's access token, or no token for a public repository. When the host
+can't answer, previews that haven't been deployed for
+14 days are deleted instead; the pull request's next commit creates a new one.
+
 ### Private images
 
 To deploy images from a private registry, add a login under **Settings > Container

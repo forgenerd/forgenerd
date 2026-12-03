@@ -101,6 +101,13 @@ export interface App {
 	release_command: string | null;
 	/** Username for HTTP basic auth on every public hostname; null = no password. */
 	basic_auth_user: string | null;
+	/** Previews: the app this previews, and its pull request number. */
+	preview_of: string | null;
+	pr_number: number | null;
+	/** Git apps: deploy a preview of each pull request from the same repository. */
+	previews_enabled: boolean;
+	/** Previews at a time (1-20); further pull requests wait for one to close. */
+	max_previews: number;
 	created_at: string;
 	updated_at: string;
 }
