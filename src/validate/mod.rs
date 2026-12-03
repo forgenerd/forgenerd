@@ -130,6 +130,33 @@ pub fn git_branch(value: &str) -> AppResult<()> {
     }
 }
 
+/// A git app's build directory: a relative path inside the repository, normalized
+/// (`./apps/api/` becomes `apps/api`). Empty or `.` means the repository root (`None`).
+/// The builder also checks that the resolved directory stays inside the checkout.
+pub fn build_dir(value: &str) -> AppResult<Option<String>> {
+    let trimmed = value.trim();
+    let trimmed = trimmed
+        .strip_prefix("./")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    if trimmed.is_empty() || trimmed == "." {
+        return Ok(None);
+    }
+    let ok = trimmed.len() <= 255
+        && !trimmed.starts_with('/')
+        && trimmed
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != "..")
+        && !trimmed.chars().any(|c| c.is_control() || c == '\\');
+    if ok {
+        Ok(Some(trimmed.to_string()))
+    } else {
+        Err(AppError::validation(format!(
+            "build_dir must be a relative path inside the repository: {value}"
+        )))
+    }
+}
+
 /// Absolute container path, not `/`, without `..` components.
 pub fn mount_path(value: &str) -> AppResult<()> {
     let ok = value.starts_with('/')
@@ -329,6 +356,31 @@ pub fn health_timeout_secs(value: i64) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn build_dirs_are_relative_and_normalized() {
+        for (input, expected) in [
+            ("", None),
+            (" . ", None),
+            ("./", None),
+            ("apps/api", Some("apps/api")),
+            ("./apps/api/", Some("apps/api")),
+            ("services/web-1", Some("services/web-1")),
+        ] {
+            assert_eq!(build_dir(input).unwrap().as_deref(), expected, "{input:?}");
+        }
+        for bad in [
+            "/etc",
+            "..",
+            "apps/../..",
+            "apps//api",
+            "apps/./api",
+            "a\\b",
+            "a\nb",
+        ] {
+            assert!(build_dir(bad).is_err(), "{bad:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

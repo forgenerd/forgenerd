@@ -34,6 +34,9 @@ pub enum BuildSpec {
         /// Decrypted deploy key or access token, if the repo is private.
         credential: Option<String>,
         method: BuildMethod,
+        /// Directory inside the repository to build from; `None` = the root.
+        #[serde(default)]
+        build_dir: Option<String>,
         /// Every configured registry login, for private base images.
         registries: Vec<RegistryAuth>,
     },

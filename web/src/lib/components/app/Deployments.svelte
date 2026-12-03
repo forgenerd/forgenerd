@@ -57,6 +57,7 @@
 	let repo = $state('');
 	let branch = $state('main');
 	let buildMethod = $state('dockerfile');
+	let buildDir = $state('');
 	let credential = $state('');
 	let compose = $state('services:\n  web:\n    image: nginx:alpine\n');
 	let composeLoaded = $state(false);
@@ -71,6 +72,7 @@
 		repo = app.git_repo_url ?? '';
 		branch = app.git_branch ?? 'main';
 		buildMethod = app.build_method ?? 'dockerfile';
+		buildDir = app.build_dir ?? '';
 		service = app.compose_service ?? '';
 		credential = '';
 	}
@@ -99,7 +101,7 @@
 			const body: Record<string, unknown> = { deploy_type: method };
 			if (method === 'image') body.image_name = image.trim();
 			if (method === 'git') {
-				Object.assign(body, { git_repo_url: repo.trim(), git_branch: branch.trim(), build_method: buildMethod });
+				Object.assign(body, { git_repo_url: repo.trim(), git_branch: branch.trim(), build_method: buildMethod, build_dir: buildDir.trim() });
 				if (credential.trim()) body.git_credential = credential.trim();
 			}
 			if (method === 'compose') {
@@ -328,6 +330,10 @@
 						<option value="dockerfile">Dockerfile</option>
 						<option value="railpack">Railpack</option>
 					</select>
+				</label>
+				<label class="sm:col-span-2">
+					<span class="label">Build directory <span class="font-normal">(optional)</span></span>
+					<input class="input mono" bind:value={buildDir} placeholder="Repository root, or e.g. apps/api" spellcheck="false" autocomplete="off" />
 				</label>
 				<label class="sm:col-span-2">
 					<span class="label">Access token or deploy key <span class="font-normal">(optional)</span></span>

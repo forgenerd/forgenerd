@@ -74,6 +74,11 @@ variables and paste its contents. Comments, `export` and quoted values (includin
 multi-line ones in double quotes) are understood, and variables that already exist are
 replaced. Nothing is saved until you click **Save changes**.
 
+For a monorepo, set **Build directory** on a git app's **Deployments** tab, for example
+`apps/api`. The image is built from that directory (its `Dockerfile`, or Railpack's
+detection) instead of the repository root, so it can't use files outside it. Pushes to
+the branch still deploy every app that builds from that repository.
+
 For push-to-deploy, copy the webhook URL and secret from the app's **Deployments** tab
 into your git host. Pushes to the configured branch trigger a deploy. A deploy or
 rollback that fails sends a `deploy.failed` notification naming the commit (or image)

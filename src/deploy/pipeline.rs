@@ -450,6 +450,7 @@ async fn build_spec(state: &AppState, app: &App, deployment_id: &str) -> AppResu
             Some("railpack") => BuildMethod::Railpack,
             _ => BuildMethod::Dockerfile,
         },
+        build_dir: app.build_dir.clone(),
         registries: crate::registry::logins(state).await?,
     })
 }
