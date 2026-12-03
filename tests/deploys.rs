@@ -120,6 +120,13 @@ async fn git_apps_validate_and_build() {
         }
         other => panic!("expected git build, got {other:?}"),
     }
+    // Images are pruned after the deployment is marked healthy; wait for it.
+    for _ in 0..200 {
+        if !t.fake.pruned.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let pruned = t.fake.pruned.lock().unwrap().clone();
     assert_eq!(
         pruned,
