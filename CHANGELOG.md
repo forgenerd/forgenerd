@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/forgenerd/forgenerd/compare/v0.15.0...v0.16.0) (2026-12-03)
+
+
+### Features
+
+* build git apps from a directory in the repository ([#33](https://github.com/forgenerd/forgenerd/issues/33)) ([13f8116](https://github.com/forgenerd/forgenerd/commit/13f8116334fede4ca712264279d271cb9e635b10))
+
 ## [0.15.0](https://github.com/forgenerd/forgenerd/compare/v0.14.0...v0.15.0) (2026-12-03)
 
 
